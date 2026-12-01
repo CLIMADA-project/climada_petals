@@ -102,7 +102,7 @@ class NetworkCalcs:
             )
             iter_count += 1
             self.network = Network.from_graphs(self.graph, crs=self.network.crs)
-            self._graph_calc.full_reset()
+            self._graph_calc.reset_graph()
             n_clusters = len(
                 self.graph.connected_components(mode=graph_connectivity_mode)
             )
@@ -142,7 +142,7 @@ class NetworkCalcs:
         self.network = Network.from_graphs(self.graph, crs=self.network.crs)
 
         # Invalidate cached graph
-        self._graph_calc.full_reset()
+        self._graph_calc.reset_graph()
 
     def initialize_base_state(self):
         """Initialize functional, capacity, and supply base state
@@ -179,7 +179,6 @@ class NetworkCalcs:
         self.network.initialize_funcstates()
         self.network.initialize_capacity(self.dep_table)
         self.network.initialize_supply(self.dep_table)
-
 
     def setup_dependencies(self):
         """Create the dependency links of the dependency table
@@ -222,7 +221,7 @@ class NetworkCalcs:
         # update network
         self.network = Network.from_graphs(self.graph, crs=self.network.crs)
         # Invalidate cached graph
-        self._graph_calc.full_reset()
+        self._graph_calc.reset_graph()
 
     def cascade(
         self,
@@ -312,4 +311,4 @@ class NetworkCalcs:
         # update network
         self.network = Network.from_graphs(self.graph, crs=self.network.crs)
         # Invalidate cached graph
-        self._graph_calc.full_reset()
+        self._graph_calc.reset_graph()

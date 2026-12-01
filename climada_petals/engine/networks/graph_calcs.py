@@ -187,7 +187,7 @@ class GraphCalcs:
             return self.build_graph()
         return self._graph
 
-    def full_reset(self):
+    def reset_graph(self):
         """Clear all graph and cache state
 
         Notes
