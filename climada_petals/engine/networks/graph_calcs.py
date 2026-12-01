@@ -97,8 +97,7 @@ class GraphCalcs:
         from climada_petals.engine.networks.graph_calcs import GraphCalcs
 
         network = Network(edges=edges_gdf, nodes=nodes_gdf)
-        gc = GraphCalcs(network=network, directed=True)
-
+        gc = GraphCalcs(network=network)
 
         # Link vertices
         gc.link_vertices_closest_k(
@@ -122,8 +121,10 @@ class GraphCalcs:
             bidir_link=False
         )
 
-        # Check access and cascade
-        gc._check_access(row, friction_surf=None, rerouting=True)
+        # Update functional states and end-user access, using the
+        # dependency table (one row per dependency, as for NetworkCalcs)
+        gc.update_functional_dependencies(dep_table)
+        gc.update_enduser_dependencies(dep_table, friction_surf=None, rerouting=True)
     """
 
     def __init__(self, network, directed=True, friction_surf=None, auto_sync=False):
