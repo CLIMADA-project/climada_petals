@@ -178,31 +178,31 @@ def network_with_source_fail(network_with_remote_node):
 @pytest.fixture
 def graph_calcs(network_with_ci_types):
     """Create GraphCalcs instance with test network"""
-    return GraphCalcs(network=network_with_ci_types, directed=True)
+    return GraphCalcs(network=network_with_ci_types)
 
 
 @pytest.fixture
 def graph_calcs_with_source_fail(network_with_source_fail):
     """Create GraphCalcs instance with test network containing CI failures"""
-    return GraphCalcs(network=network_with_source_fail, directed=True)
+    return GraphCalcs(network=network_with_source_fail)
 
 
 @pytest.fixture
 def graph_calcs_with_edge_ci_fail(network_with_edge_fail):
     """Create GraphCalcs instance with test network containing edge CI failures"""
-    return GraphCalcs(network=network_with_edge_fail, directed=True)
+    return GraphCalcs(network=network_with_edge_fail)
 
 
 @pytest.fixture
 def graph_calcs_with_remote_node_missing_edge(network_with_remote_node_missing_edge):
     """Create GraphCalcs instance with test network containing missing edge"""
-    return GraphCalcs(network=network_with_remote_node_missing_edge, directed=True)
+    return GraphCalcs(network=network_with_remote_node_missing_edge)
 
 
 @pytest.fixture
 def graph_calcs_with_remote_node(network_with_remote_node):
     """Create GraphCalcs instance with test network containing remote node"""
-    return GraphCalcs(network=network_with_remote_node, directed=True)
+    return GraphCalcs(network=network_with_remote_node)
 
 
 # ========================================================================
@@ -347,4 +347,4 @@ def network_projected_disconnected(edges_projected_gdf, nodes_projected_gdf):
 @pytest.fixture
 def graph_calcs_projected_disconnected(network_projected_disconnected):
     """GraphCalcs instance for a disconnected projected-CRS network."""
-    return GraphCalcs(network=network_projected_disconnected, directed=True)
+    return GraphCalcs(network=network_projected_disconnected)

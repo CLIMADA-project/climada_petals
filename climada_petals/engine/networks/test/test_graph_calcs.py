@@ -65,8 +65,9 @@ def test_graph_calcs_init(network_with_ci_types):
     gc = GraphCalcs(network=network_with_ci_types)
 
     assert gc.network is network_with_ci_types
-    assert gc.directed is True
     assert gc._graph is None
+    # the graph is built on first access and is always directed
+    assert gc.graph.is_directed()
 
 
 def test_graph_calcs_build_graph(graph_calcs):

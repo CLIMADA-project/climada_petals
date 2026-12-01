@@ -127,15 +127,13 @@ class GraphCalcs:
         gc.update_enduser_dependencies(dep_table, friction_surf=None, rerouting=True)
     """
 
-    def __init__(self, network, directed=True, friction_surf=None, auto_sync=False):
+    def __init__(self, network, friction_surf=None, auto_sync=False):
         """Create graph-calculation helper for a network
 
         Parameters
         ----------
         network : Network
             Network to perform graph calculations on.
-        directed : bool, optional
-            If ``True``, create a directed graph. Default is ``True``.
         friction_surf : object, optional
             Friction surface used for duration-based linking. Default is ``None``.
         auto_sync : bool, optional
@@ -146,8 +144,8 @@ class GraphCalcs:
 
         Notes
         -----
-        Graph calculations require a directed graph: dependency edges are directed
-        from the source (provider) to the target (user). Physical edges such as
+        The graph is always directed: dependency edges are directed from the
+        source (provider) to the target (user). Physical edges such as
         roads are treated as direction-free in routing and connectivity checks.
 
         When ``auto_sync=True``, each graph-modifying method will call ``sync()``
@@ -161,7 +159,6 @@ class GraphCalcs:
         """
         self.network = network
         self._graph = None
-        self.directed = directed
         self.friction_surf = friction_surf
         self.auto_sync = auto_sync
 
@@ -174,7 +171,7 @@ class GraphCalcs:
             Graph generated from the current network nodes and edges.
 
         """
-        self._graph = self.network.to_graph(directed=self.directed)
+        self._graph = self.network.to_graph(directed=True)
         return self._graph
 
     @property
@@ -1683,7 +1680,7 @@ class GraphCalcs:
         if self.auto_sync:
             self.sync()
 
-    def _check_access(self, row, friction_surf, rerouting=True, initial=False):
+    def _check_access(self, row, friction_surf, rerouting=True):
         """Check and update access states for end-user dependencies
 
         Parameters
@@ -1694,9 +1691,6 @@ class GraphCalcs:
             Friction surface for duration-based routing. Currently not used.
         rerouting : bool, optional
             Whether to allow rerouting to alternative sources. Default is ``True``.
-        initial : bool, optional
-            Whether this is an initial cascade. Currently not used.
-            Default is ``False``.
         """
         dependency_name = _dependency_name(row.source, row.target)
 
