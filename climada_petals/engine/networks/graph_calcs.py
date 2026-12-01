@@ -24,7 +24,13 @@ import pyproj
 
 import scipy
 from scipy.spatial.distance import cdist
-from climada_petals.engine.networks.nw_base import Network, CI_TYPE_COL, TOTAL_FUNC_STATE_COL, ENDUSER_TYPE, TYPE_I_COL
+from climada_petals.engine.networks.nw_base import (
+    Network,
+    CI_TYPE_COL,
+    TOTAL_FUNC_STATE_COL,
+    ENDUSER_TYPE,
+    TYPE_I_COL,
+)
 from climada_petals.engine.networks.nw_utils import make_edge_geometries, _ckdnearest
 
 from climada.entity.exposures.base import Exposures
@@ -153,8 +159,8 @@ class GraphCalcs:
         graph modifications. This adds minor overhead but improves usability.
 
         The vertex and edge attribute ``_orig_id`` is reserved for internal use: it
-        temporarily stores graph indices while subgraphs are built and is removed
-        afterwards. A column of that name in the network nodes or edges is
+        temporarily stores graph indices while subgraphs are built (see ``_create_subgraph``)
+        and is removed afterwards. A column of that name in the network nodes or edges is
         overwritten and deleted.
         """
         self.network = network
@@ -1152,9 +1158,9 @@ class GraphCalcs:
         target_graph_ids = np.where(ci_types == target)[0].tolist()
 
         # capacity provided by each vertex: func_tot * capacity
-        func_capa = np.array(self.graph.vs[TOTAL_FUNC_STATE_COL], dtype=float) * np.array(
-            self.graph.vs[f"capacity_{source}_{target}"], dtype=float
-        )
+        func_capa = np.array(
+            self.graph.vs[TOTAL_FUNC_STATE_COL], dtype=float
+        ) * np.array(self.graph.vs[f"capacity_{source}_{target}"], dtype=float)
 
         # dependency edges directed from a source to a target vertex
         dep_edges = self.graph.es.select(ci_type=dependency_name)
@@ -1761,7 +1767,9 @@ class GraphCalcs:
         """
         es_check = self.graph.es.select(ci_type=_dependency_name(source_ci, target_ci))
 
-        bools_check = [self.graph.vs[edge.source][TOTAL_FUNC_STATE_COL] > 0 for edge in es_check]
+        bools_check = [
+            self.graph.vs[edge.source][TOTAL_FUNC_STATE_COL] > 0 for edge in es_check
+        ]
 
         es_check = [
             edge for edge, bool_check in zip(es_check, bools_check) if bool_check
