@@ -222,7 +222,7 @@ class GraphCalcs:
         """Link connected components into a single graph
 
         For each component, the method connects the nearest node in that
-        component to a node in another component, up to a distance threshold.
+        component to a node in another component, optionally up to a distance threshold.
 
         Parameters
         ----------
