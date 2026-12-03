@@ -44,8 +44,9 @@ CONFIG.__dict__ = Config.from_dict(_fetch_conf([
 
 
 if CONFIG.logging.managed.bool():
-    from climada.util.config import CONSOLE
+    from climada.util.config import CONSOLE, FORMATTER
     LOGGER = logging.getLogger('climada_petals')
     LOGGER.propagate = False
+    CONSOLE.setFormatter(FORMATTER)
     LOGGER.addHandler(CONSOLE)
     LOGGER.setLevel(getattr(logging, CONFIG.log_level.str()))
