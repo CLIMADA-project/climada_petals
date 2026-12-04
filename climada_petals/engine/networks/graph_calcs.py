@@ -41,6 +41,18 @@ from climada.util.constants import ONE_LAT_KM
 
 LOGGER = logging.getLogger(__name__)
 
+# Columns and values of the dependency table. Defined here rather than in
+# nw_calcs, which imports them: nw_calcs imports graph_calcs, so graph_calcs
+# cannot import from nw_calcs. To be moved to a constants module.
+FUNCTIONAL_TYPE = "functional"
+LINK_CONDITION_COL = "link_condition"
+VIA_LINK_COL = "via_link"
+N_LINKS_COL = "n_links"
+THRESH_FUNC_COL = "thresh_func"
+THRESH_DIST_COL = "thresh_dist"
+THRESH_DUR_COL = "thresh_dur"
+ACCESS_CNSTR_COL = "access_cnstr"
+
 
 def _dependency_name(source, target):
     """Edge ``ci_type`` of the dependency edges from ``source`` to ``target``

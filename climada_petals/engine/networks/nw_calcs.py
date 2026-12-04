@@ -18,10 +18,127 @@ with CLIMADA. If not, see <https://www.gnu.org/licenses/>.
 
 import logging
 
-from climada_petals.engine.networks.nw_base import Network, CI_TYPE_COL
-from climada_petals.engine.networks.graph_calcs import GraphCalcs, _dependency_name
+import pandas as pd
+
+from climada_petals.engine.networks.nw_base import (
+    Network,
+    CI_TYPE_COL,
+    DEP_SOURCE_COL,
+    DEP_TARGET_COL,
+    TYPE_I_COL,
+    ENDUSER_TYPE,
+)
+from climada_petals.engine.networks.graph_calcs import (
+    GraphCalcs,
+    _dependency_name,
+    FUNCTIONAL_TYPE,
+    LINK_CONDITION_COL,
+    VIA_LINK_COL,
+    N_LINKS_COL,
+    THRESH_FUNC_COL,
+    THRESH_DIST_COL,
+    THRESH_DUR_COL,
+    ACCESS_CNSTR_COL,
+)
 
 LOGGER = logging.getLogger(__name__)
+
+DEP_TABLE_REQUIRED_COLS = (
+    DEP_SOURCE_COL,
+    DEP_TARGET_COL,
+    TYPE_I_COL,
+    LINK_CONDITION_COL,
+    N_LINKS_COL,
+    THRESH_FUNC_COL,
+    THRESH_DIST_COL,
+    THRESH_DUR_COL,
+    VIA_LINK_COL,
+    ACCESS_CNSTR_COL,
+)
+"""Columns the dependency table must have (values may be empty where unused)."""
+
+LINK_CONDITIONS = ("distance", "duration", "edgecond")
+"""Accepted values of the ``link_condition`` column."""
+
+LINK_CONDITIONS_WITH_VIA = ("distance",)
+"""Link conditions that measure the path along ``via_link``, which is then required."""
+
+
+def _check_dep_table(dep_table):
+    """Check that a dependency table can be used by ``NetworkCalcs``
+
+    Parameters
+    ----------
+    dep_table : pd.DataFrame
+        Dependency table, one row per source-target dependency.
+
+    Raises
+    ------
+    ValueError
+        If a required column is missing (see ``DEP_TABLE_REQUIRED_COLS``),
+        ``type_I`` is not ``"functional"`` or ``"enduser"``,
+        ``link_condition`` is not one of ``LINK_CONDITIONS``, a
+        ``"distance"`` row has no ``via_link``, ``n_links`` is not a positive
+        integer, or the same source-target pair appears in more than one
+        row. The message names the rows concerned.
+
+    Notes
+    -----
+    Several rows for the same source and target are not supported: they
+    would share the same dependency edges and access state columns, and
+    the last row would overwrite the others during the cascade.
+    """
+    missing = [col for col in DEP_TABLE_REQUIRED_COLS if col not in dep_table.columns]
+    if missing:
+        raise ValueError(
+            f"The dependency table is missing the column(s) {missing}. Add them, "
+            "with empty values (None) where a row does not use them."
+        )
+
+    def _rows(mask):
+        return ", ".join(
+            f"{idx} ({row[DEP_SOURCE_COL]} -> {row[DEP_TARGET_COL]})"
+            for idx, row in dep_table[mask].iterrows()
+        )
+
+    bad_type = ~dep_table[TYPE_I_COL].isin([FUNCTIONAL_TYPE, ENDUSER_TYPE])
+    if bad_type.any():
+        raise ValueError(
+            f"Rows {_rows(bad_type)} of the dependency table: '{TYPE_I_COL}' must "
+            f"be '{FUNCTIONAL_TYPE}' or '{ENDUSER_TYPE}'."
+        )
+
+    bad_cond = ~dep_table[LINK_CONDITION_COL].isin(LINK_CONDITIONS)
+    if bad_cond.any():
+        raise ValueError(
+            f"Rows {_rows(bad_cond)} of the dependency table: '{LINK_CONDITION_COL}' "
+            f"must be one of {list(LINK_CONDITIONS)}."
+        )
+
+    no_via = dep_table[LINK_CONDITION_COL].isin(LINK_CONDITIONS_WITH_VIA) & dep_table[
+        VIA_LINK_COL
+    ].isna()
+    if no_via.any():
+        raise ValueError(
+            f"Rows {_rows(no_via)} of the dependency table: '{VIA_LINK_COL}' is "
+            f"required for the link condition(s) {list(LINK_CONDITIONS_WITH_VIA)}; "
+            "without it, no links would be created."
+        )
+
+    n_links = pd.to_numeric(dep_table[N_LINKS_COL], errors="coerce")
+    bad_n = ~((n_links >= 1) & (n_links % 1 == 0))
+    if bad_n.any():
+        raise ValueError(
+            f"Rows {_rows(bad_n)} of the dependency table: '{N_LINKS_COL}' must "
+            "be a positive integer."
+        )
+
+    duplicated = dep_table.duplicated(subset=[DEP_SOURCE_COL, DEP_TARGET_COL], keep=False)
+    if duplicated.any():
+        raise ValueError(
+            f"Rows {_rows(duplicated)} of the dependency table have the same source "
+            "and target. Only one row per source-target pair is supported."
+        )
 
 
 class NetworkCalcs:
@@ -154,7 +271,8 @@ class NetworkCalcs:
         Raises
         ------
         ValueError
-            If no dependency table was provided.
+            If no dependency table was provided, or it is not valid (see
+            ``_check_dep_table``).
 
         Notes
         -----
@@ -176,6 +294,7 @@ class NetworkCalcs:
             raise ValueError(
                 "Cannot initialize base state without a dependency table. Please provide a dependency table at initialization."
             )
+        _check_dep_table(self.dep_table)
         self.network.initialize_funcstates()
         self.network.initialize_capacity(self.dep_table)
         self.network.initialize_supply(self.dep_table)
@@ -192,7 +311,8 @@ class NetworkCalcs:
         Raises
         ------
         ValueError
-            If no dependency table was provided.
+            If no dependency table was provided, or it is not valid (see
+            ``_check_dep_table``).
 
         See Also
         --------
@@ -203,6 +323,7 @@ class NetworkCalcs:
             raise ValueError(
                 "Cannot setup dependencies without a dependency table. Please provide a dependency table at initialization."
             )
+        _check_dep_table(self.dep_table)
 
         for i, row in self.dep_table.iterrows():
             dependency_name = _dependency_name(row["source"], row["target"])
@@ -262,7 +383,8 @@ class NetworkCalcs:
         Raises
         ------
         ValueError
-            If no dependency table was provided.
+            If no dependency table was provided, or it is not valid (see
+            ``_check_dep_table``).
 
         Notes
         -----
@@ -277,6 +399,7 @@ class NetworkCalcs:
             raise ValueError(
                 "Cannot propagate cascade failure without a dependency table. Please provide a dependency table at initialization."
             )
+        _check_dep_table(self.dep_table)
 
         delta = -1
         cycles = 0

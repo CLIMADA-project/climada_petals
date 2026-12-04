@@ -33,10 +33,11 @@ import copy as cp
 
 import igraph as ig
 import numpy as np
+import pandas as pd
 import pytest
 
 from climada_petals.engine.networks.graph_calcs import GraphCalcs
-from climada_petals.engine.networks.nw_calcs import NetworkCalcs
+from climada_petals.engine.networks.nw_calcs import NetworkCalcs, _check_dep_table
 
 
 def people_values(network, col):
@@ -134,6 +135,57 @@ def test_dep_table_without_bidir_column(network_calcs, dependency_table):
 
     dep_edges = network_calcs.graph.es.select(ci_type="dependency_healthcare_people")
     assert [(e.source, e.target) for e in dep_edges] == [(4, 0)]
+
+
+def _invalid_dep_table(dependency_table, case):
+    """Copy of the fixture table made invalid in one way."""
+    table = dependency_table.copy()
+    if case == "missing_column":
+        table = table.drop(columns="n_links")
+    elif case == "type_I":
+        table.loc[0, "type_I"] = "logical"
+    elif case == "link_condition":
+        table.loc[0, "link_condition"] = "nicest"
+    elif case == "distance_without_via":
+        table.loc[1, "via_link"] = None  # row 1 is healthcare -> people, "distance"
+    elif case == "n_links":
+        table.loc[0, "n_links"] = 0
+    elif case == "duplicated_pair":
+        table = pd.concat([table, table.iloc[[0]]], ignore_index=True)
+    return table
+
+
+@pytest.mark.parametrize(
+    "case, message",
+    [
+        ("missing_column", "missing the column"),
+        ("type_I", "'type_I' must be"),
+        ("link_condition", "'link_condition' must be one of"),
+        ("distance_without_via", "'via_link' is required"),
+        ("n_links", "'n_links' must be a positive integer"),
+        ("duplicated_pair", "same source and target"),
+    ],
+)
+def test_check_dep_table_invalid(dependency_table, case, message):
+    """Invalid dependency tables raise a ValueError explaining the problem."""
+    with pytest.raises(ValueError, match=message):
+        _check_dep_table(_invalid_dep_table(dependency_table, case))
+
+
+def test_check_dep_table_valid(dependency_table):
+    """The fixture table is valid; edgecond rows need no via_link."""
+    _check_dep_table(dependency_table)
+
+
+@pytest.mark.parametrize(
+    "method", ["initialize_base_state", "setup_dependencies", "cascade"]
+)
+def test_methods_check_dep_table(network_calcs, dependency_table, method):
+    """The methods using the dependency table check it first."""
+    network_calcs.dep_table = _invalid_dep_table(dependency_table, "duplicated_pair")
+
+    with pytest.raises(ValueError, match="same source and target"):
+        getattr(network_calcs, method)()
 
 
 # ========================================================================
