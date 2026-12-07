@@ -38,7 +38,8 @@ from climada_petals.engine.networks.graph_calcs import (
     THRESH_FUNC_COL,
     THRESH_DIST_COL,
     THRESH_DUR_COL,
-    ACCESS_CNSTR_COL,
+    LINK_CONDITIONS,
+    LINK_DISTANCE_VIA,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -53,14 +54,10 @@ DEP_TABLE_REQUIRED_COLS = (
     THRESH_DIST_COL,
     THRESH_DUR_COL,
     VIA_LINK_COL,
-    ACCESS_CNSTR_COL,
 )
 """Columns the dependency table must have (values may be empty where unused)."""
 
-LINK_CONDITIONS = ("distance", "duration", "edgecond")
-"""Accepted values of the ``link_condition`` column."""
-
-LINK_CONDITIONS_WITH_VIA = ("distance",)
+LINK_CONDITIONS_WITH_VIA = (LINK_DISTANCE_VIA,)
 """Link conditions that measure the path along ``via_link``, which is then required."""
 
 
@@ -78,12 +75,16 @@ def _check_dep_table(dep_table):
         If a required column is missing (see ``DEP_TABLE_REQUIRED_COLS``),
         ``type_I`` is not ``"functional"`` or ``"enduser"``,
         ``link_condition`` is not one of ``LINK_CONDITIONS``, a
-        ``"distance"`` row has no ``via_link``, ``n_links`` is not a positive
+        ``"distance_via"`` row has no ``via_link``, ``n_links`` is not a positive
         integer, or the same source-target pair appears in more than one
         row. The message names the rows concerned.
 
     Notes
     -----
+    A warning is logged for rows with a ``via_link`` whose
+    ``link_condition`` does not use it (e.g. ``"distance"``, the straight-line
+    distance, where ``"distance_via"`` may have been meant).
+
     Several rows for the same source and target are not supported: they
     would share the same dependency edges and access state columns, and
     the last row would overwrite the others during the cascade.
@@ -115,14 +116,30 @@ def _check_dep_table(dep_table):
             f"must be one of {list(LINK_CONDITIONS)}."
         )
 
-    no_via = dep_table[LINK_CONDITION_COL].isin(LINK_CONDITIONS_WITH_VIA) & dep_table[
-        VIA_LINK_COL
-    ].isna()
+    no_via = (
+        dep_table[LINK_CONDITION_COL].isin(LINK_CONDITIONS_WITH_VIA)
+        & dep_table[VIA_LINK_COL].isna()
+    )
     if no_via.any():
         raise ValueError(
             f"Rows {_rows(no_via)} of the dependency table: '{VIA_LINK_COL}' is "
             f"required for the link condition(s) {list(LINK_CONDITIONS_WITH_VIA)}; "
             "without it, no links would be created."
+        )
+
+    unused_via = (
+        ~dep_table[LINK_CONDITION_COL].isin(LINK_CONDITIONS_WITH_VIA)
+        & dep_table[VIA_LINK_COL].notna()
+    )
+    if unused_via.any():
+        LOGGER.warning(
+            "Rows %s of the dependency table: '%s' is only used with %s and is "
+            "ignored here. Use '%s' to measure the distance along the via "
+            "network and check the path again after a disruption.",
+            _rows(unused_via),
+            VIA_LINK_COL,
+            list(LINK_CONDITIONS_WITH_VIA),
+            LINK_DISTANCE_VIA,
         )
 
     n_links = pd.to_numeric(dep_table[N_LINKS_COL], errors="coerce")
@@ -133,7 +150,9 @@ def _check_dep_table(dep_table):
             "be a positive integer."
         )
 
-    duplicated = dep_table.duplicated(subset=[DEP_SOURCE_COL, DEP_TARGET_COL], keep=False)
+    duplicated = dep_table.duplicated(
+        subset=[DEP_SOURCE_COL, DEP_TARGET_COL], keep=False
+    )
     if duplicated.any():
         raise ValueError(
             f"Rows {_rows(duplicated)} of the dependency table have the same source "
@@ -305,7 +324,8 @@ class NetworkCalcs:
         For each row of the dependency table, targets are linked to their sources
         with edges of type ``dependency_{source}_{target}``, directed from source
         to target, following the row's ``link_condition`` (``"distance"``,
-        ``"duration"`` or ``"edgecond"``), thresholds and ``n_links``. The network
+        ``"distance_via"``, ``"duration"`` or ``"edgecond"``), thresholds and
+        ``n_links``. The network
         is updated in place.
 
         Raises
@@ -374,10 +394,15 @@ class NetworkCalcs:
         friction_surf : object, optional
             Friction surface for duration-based access checks. Default is ``None``.
         rerouting : bool, optional
-            If ``True``, end-users whose source or path failed can be linked to
-            another source. Default is ``True``.
+            If ``True``, end-users of ``"distance_via"`` dependencies whose
+            source or path failed can be linked to another source. Default is
+            ``True``.
         access_check_method : str, optional
-            Method to check end-user access, ``"routing"`` or ``"propagation"``.
+            Method to check end-user access. ``"routing"``: the paths of
+            ``"distance_via"`` dependencies are checked again along functional
+            via links; the other dependencies keep their links and only the
+            state of their sources counts. ``"propagation"``: access is checked
+            on preexisting links only and dependencies keep their links.
             Default is ``"routing"``.
 
         Raises

@@ -51,7 +51,20 @@ N_LINKS_COL = "n_links"
 THRESH_FUNC_COL = "thresh_func"
 THRESH_DIST_COL = "thresh_dist"
 THRESH_DUR_COL = "thresh_dur"
-ACCESS_CNSTR_COL = "access_cnstr"
+
+# Values of the link_condition column
+LINK_DISTANCE = "distance"
+LINK_DISTANCE_VIA = "distance_via"
+LINK_DURATION = "duration"
+LINK_EDGECOND = "edgecond"
+LINK_CONDITIONS = (LINK_DISTANCE, LINK_DISTANCE_VIA, LINK_DURATION, LINK_EDGECOND)
+"""Accepted values of the ``link_condition`` column."""
+
+LINK_CONDITIONS_RECHECKED = (LINK_DISTANCE_VIA,)
+"""Link conditions whose path along ``via_link`` is checked again after a
+disruption (end-user dependencies, ``access_check_method="routing"``). Links
+made with the other conditions are kept; only the state of their source
+counts."""
 
 
 def _dependency_name(source, target):
@@ -132,7 +145,7 @@ class GraphCalcs:
             target_attrs={'ci_type': 'people'},
             via_attrs={'ci_type': 'road'},
             link_attrs={'ci_type': 'dependency_road_people'},
-            link_condition='distance',
+            link_condition='distance_via',
             dist_thresh=10000,
             dur_thresh=np.inf,
             k=1,
@@ -1061,15 +1074,18 @@ class GraphCalcs:
         link_condition : str
             Linking method, exactly one of:
 
-            - ``"distance"``: shortest path along the via edges shorter than
-              ``dist_thresh``
+            - ``"distance"``: the ``k`` closest sources in a straight line,
+              within ``dist_thresh``; ``via_attrs`` is not used
+            - ``"distance_via"``: shortest path along the via edges shorter
+              than ``dist_thresh``
             - ``"duration"``: travel duration on the friction surface shorter
               than ``dur_thresh``
             - ``"edgecond"``: an existing edge connects source and target
         dist_thresh : float
-            Maximum distance in meters. Path length for ``"distance"``;
-            straight-line pre-selection of candidates for ``"duration"``. Not
-            used for ``"edgecond"``.
+            Maximum distance in meters. Straight-line distance for
+            ``"distance"``; path length for ``"distance_via"``; straight-line
+            pre-selection of candidates for ``"duration"``. Not used for
+            ``"edgecond"``.
         dur_thresh : float
             Maximum travel duration in minutes. Only used for ``"duration"``.
         k : int
@@ -1101,7 +1117,16 @@ class GraphCalcs:
                 link_attrs[CI_TYPE_COL],
                 dependency_name,
             )
-        if link_condition == "distance":
+        if link_condition == LINK_DISTANCE:
+            self.link_vertices_closest_k(
+                source_attrs=source_attrs,
+                target_attrs=target_attrs,
+                dist_thresh=dist_thresh,
+                k=k,
+                link_attrs=link_attrs,
+                bidir=bidir_link,
+            )
+        elif link_condition == LINK_DISTANCE_VIA:
             self.link_vertices_shortest_paths(
                 source_attrs=source_attrs,
                 target_attrs=target_attrs,
@@ -1111,7 +1136,7 @@ class GraphCalcs:
                 k=k,
                 bidir=bidir_link,
             )
-        elif link_condition == "duration":
+        elif link_condition == LINK_DURATION:
             self.link_vertices_friction_surf(
                 source_attrs=source_attrs,
                 target_attrs=target_attrs,
@@ -1121,7 +1146,7 @@ class GraphCalcs:
                 k=k,
                 bidir=bidir_link,
             )
-        elif link_condition == "edgecond":
+        elif link_condition == LINK_EDGECOND:
             self.link_vertices_edgecond(
                 target_attrs=target_attrs,
                 edge_attrs=source_attrs,
@@ -1315,10 +1340,13 @@ class GraphCalcs:
             df_dependencies[TYPE_I_COL] == "functional"
         ].iterrows():
 
-            if row.access_cnstr:
+            if row.get(LINK_CONDITION_COL) in LINK_CONDITIONS_RECHECKED:
                 # TODO: Implement
                 LOGGER.warning(
-                    "Road access condition for CI-CI deps not yet implemented"
+                    "Paths of functional dependencies are not checked again after "
+                    "a disruption (%s -> %s): only the state of the sources counts.",
+                    row.source,
+                    row.target,
                 )
 
             self._propagate_check_fail(
@@ -1344,12 +1372,17 @@ class GraphCalcs:
         friction_surf : object or None
             Friction surface used for routing when applicable.
         access_check_method : str, optional
-            Method to check access, either ``"routing"`` (paths along the via
-            links are re-checked) or ``"propagation"`` (capacity is propagated
-            along the dependency edges, via links are ignored).
-            Default is ``"routing"``.
+            Method to check access, either ``"routing"`` or ``"propagation"``.
+            With ``"routing"``, the paths of ``"distance_via"`` dependencies
+            are checked again along functional via links (and targets can
+            switch to another source, see ``rerouting``); the links of the
+            other dependencies are kept and only their sources' capacity is
+            propagated. With ``"propagation"``, all dependencies keep their
+            links and only propagate capacity. Default is ``"routing"``.
         rerouting : bool, optional
-            Whether to allow rerouting to alternative sources. Default is ``True``.
+            Whether targets of ``"distance_via"`` dependencies can switch to
+            alternative sources (``access_check_method="routing"`` only).
+            Default is ``True``.
 
         Raises
         ------
@@ -1361,24 +1394,22 @@ class GraphCalcs:
             df_dependencies[TYPE_I_COL] == ENDUSER_TYPE
         ].iterrows():
 
-            if access_check_method == "routing":
+            if access_check_method not in ("routing", "propagation"):
+                raise ValueError("Invalid access check method specified!")
+            recheck = row[LINK_CONDITION_COL] in LINK_CONDITIONS_RECHECKED
+            if access_check_method == "routing" and recheck:
                 self._check_access(row, friction_surf, rerouting=rerouting)
-            elif access_check_method == "propagation":
-                if row.access_cnstr:
-                    LOGGER.warning(
-                        "Propagation method does not account for via-link "
-                        "access constraints (access_cnstr=True) for "
-                        "%s->%s. Road disruptions between "
-                        "source and target will not be detected. "
-                        'Use access_check_method="routing" for accurate results.',
+            else:
+                if recheck:
+                    LOGGER.info(
+                        "access_check_method='propagation': paths from %s to %s "
+                        "are not checked again, only the state of the sources.",
                         row.source,
                         row.target,
                     )
                 self._propagate_check_fail(
                     row.source, row.target, row.type_I, row.thresh_func
                 )
-            else:
-                raise ValueError("Invalid access check method specified!")
 
         if self.auto_sync:
             self.sync()
@@ -1425,15 +1456,11 @@ class GraphCalcs:
         # Delete existing dependencies to recompute from scratch
         self.graph.delete_edges(ci_type=dependency_name)
 
-        # If access_cnstr is False, compute dependencies without requiring functional via edges
-        via_attrs_dict = {CI_TYPE_COL: row["via_link"]}
-        if row.access_cnstr:
-            via_attrs_dict[TOTAL_FUNC_STATE_COL] = 1
-
         self.calc_dependencies(
             source_attrs={CI_TYPE_COL: row["source"], TOTAL_FUNC_STATE_COL: 1},
             target_attrs={CI_TYPE_COL: row["target"]},
-            via_attrs=via_attrs_dict,
+            # paths may only use functional via edges
+            via_attrs={CI_TYPE_COL: row["via_link"], TOTAL_FUNC_STATE_COL: 1},
             link_attrs={CI_TYPE_COL: dependency_name},
             link_condition=row["link_condition"],
             dist_thresh=row["thresh_dist"],
@@ -1442,38 +1469,31 @@ class GraphCalcs:
             bidir_link=False,  # dependencies are directed
         )
 
-        # Check if could have access if links were not broken
-        if row.access_cnstr:
-            # Compute dependencies without requiring functional via edges to identify
-            # people who could have access if via links were functional
-            self.calc_dependencies(
-                source_attrs={CI_TYPE_COL: row["source"], TOTAL_FUNC_STATE_COL: 1},
-                target_attrs={CI_TYPE_COL: row["target"]},
-                via_attrs={CI_TYPE_COL: row["via_link"]},  # No func_tot requirement
-                link_attrs={CI_TYPE_COL: "new_" + dependency_name},
-                link_condition=row["link_condition"],
-                dist_thresh=row["thresh_dist"],
-                dur_thresh=row["thresh_dur"],
-                k=row["n_links"],
-                bidir_link=False,  # dependencies are directed
-            )
+        # Targets that could have access if all via links were functional:
+        # same links, without requiring functional via edges
+        self.calc_dependencies(
+            source_attrs={CI_TYPE_COL: row["source"], TOTAL_FUNC_STATE_COL: 1},
+            target_attrs={CI_TYPE_COL: row["target"]},
+            via_attrs={CI_TYPE_COL: row["via_link"]},  # No func_tot requirement
+            link_attrs={CI_TYPE_COL: "new_" + dependency_name},
+            link_condition=row["link_condition"],
+            dist_thresh=row["thresh_dist"],
+            dur_thresh=row["thresh_dur"],
+            k=row["n_links"],
+            bidir_link=False,  # dependencies are directed
+        )
 
-            # People having access regardless of the state of the via link
-            ppl_access_all_via = [
-                edge.target
-                for edge in self.graph.es.select(ci_type="new_" + dependency_name)
-            ]
-            # Delete temporary edges
-            self.graph.delete_edges(ci_type="new_" + dependency_name)
-        else:
-            ppl_access_all_via = []
+        # People having access regardless of the state of the via link
+        ppl_access_all_via = [
+            edge.target
+            for edge in self.graph.es.select(ci_type="new_" + dependency_name)
+        ]
+        # Delete temporary edges
+        self.graph.delete_edges(ci_type="new_" + dependency_name)
 
         # Re-query after all edge deletions to get fresh edge objects
         es_access_new = self.graph.es.select(ci_type=dependency_name)
         ppl_new_access = [edge.target for edge in es_access_new]
-
-        if not row.access_cnstr:
-            ppl_access_all_via = ppl_new_access
 
         return ppl_new_access, ppl_access_all_via
 
@@ -1563,43 +1583,38 @@ class GraphCalcs:
         if failed_edge_indices:
             self.graph.delete_edges(failed_edge_indices)
 
-        if row.access_cnstr:
-            # Need to check if via edges used in former dependencies have failed
-            # Keep edges where source is functional and path through functional via edges exists
+        # Keep the edges whose source is functional and whose path along
+        # functional via edges still exists
+        if len(func_source_pairs) > 0:
+            # create subgraph
+            subgraph = self._create_subgraph(
+                source_attrs={CI_TYPE_COL: row["source"], TOTAL_FUNC_STATE_COL: 1},
+                target_attrs={CI_TYPE_COL: row["target"]},
+                via_attrs={CI_TYPE_COL: row["via_link"], TOTAL_FUNC_STATE_COL: 1},
+            )
 
-            if len(func_source_pairs) > 0:
-                # create subgraph
-                subgraph = self._create_subgraph(
-                    source_attrs={CI_TYPE_COL: row["source"], TOTAL_FUNC_STATE_COL: 1},
-                    target_attrs={CI_TYPE_COL: row["target"]},
-                    via_attrs={CI_TYPE_COL: row["via_link"], TOTAL_FUNC_STATE_COL: 1},
+            # Check which former dependency edges still have valid paths
+            pairs_to_keep = self._validate_dependency_paths(
+                func_source_pairs, row, subgraph
+            )
+            pairs_to_keep_set = set(pairs_to_keep)
+
+            # Find and delete dependency edges that no longer have valid paths
+            pairs_to_remove = [
+                pair for pair in func_source_pairs if pair not in pairs_to_keep_set
+            ]
+            if pairs_to_remove:
+                # Find current edge indices by source-target lookup
+                eids_to_remove = self.graph.get_eids(
+                    pairs=pairs_to_remove, directed=True, error=False
                 )
+                eids_to_remove = [eid for eid in eids_to_remove if eid >= 0]
+                if eids_to_remove:
+                    self.graph.delete_edges(eids_to_remove)
 
-                # Check which former dependency edges still have valid paths
-                pairs_to_keep = self._validate_dependency_paths(
-                    func_source_pairs, row, subgraph
-                )
-                pairs_to_keep_set = set(pairs_to_keep)
-
-                # Find and delete dependency edges that no longer have valid paths
-                pairs_to_remove = [
-                    pair for pair in func_source_pairs if pair not in pairs_to_keep_set
-                ]
-                if pairs_to_remove:
-                    # Find current edge indices by source-target lookup
-                    eids_to_remove = self.graph.get_eids(
-                        pairs=pairs_to_remove, directed=True, error=False
-                    )
-                    eids_to_remove = [eid for eid in eids_to_remove if eid >= 0]
-                    if eids_to_remove:
-                        self.graph.delete_edges(eids_to_remove)
-
-            # Get updated list of access edges after validation
-            es_access_new = self.graph.es.select(ci_type=dependency_name)
-            ppl_new_access = [edge.target for edge in es_access_new]
-        else:
-            # No access constraints, so no need to check via edges
-            ppl_new_access = ppl_access_all_via
+        # Get updated list of access edges after validation
+        es_access_new = self.graph.es.select(ci_type=dependency_name)
+        ppl_new_access = [edge.target for edge in es_access_new]
 
         return ppl_new_access, ppl_access_all_via
 
@@ -1700,6 +1715,11 @@ class GraphCalcs:
 
     def _check_access(self, row, friction_surf, rerouting=True):
         """Check and update access states for end-user dependencies
+
+        Used for dependencies whose ``link_condition`` is in
+        ``LINK_CONDITIONS_RECHECKED`` (``"distance_via"``): the path from each
+        target to its source along functional ``via_link`` edges is checked
+        again, and targets can switch to another source if ``rerouting``.
 
         Parameters
         ----------

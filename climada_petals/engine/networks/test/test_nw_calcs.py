@@ -30,6 +30,7 @@ and the ``dependency_table`` fixture:
 """
 
 import copy as cp
+import logging
 
 import igraph as ig
 import numpy as np
@@ -146,8 +147,8 @@ def _invalid_dep_table(dependency_table, case):
         table.loc[0, "type_I"] = "logical"
     elif case == "link_condition":
         table.loc[0, "link_condition"] = "nicest"
-    elif case == "distance_without_via":
-        table.loc[1, "via_link"] = None  # row 1 is healthcare -> people, "distance"
+    elif case == "distance_via_without_via":
+        table.loc[1, "via_link"] = None  # row 1: healthcare -> people, "distance_via"
     elif case == "n_links":
         table.loc[0, "n_links"] = 0
     elif case == "duplicated_pair":
@@ -161,7 +162,7 @@ def _invalid_dep_table(dependency_table, case):
         ("missing_column", "missing the column"),
         ("type_I", "'type_I' must be"),
         ("link_condition", "'link_condition' must be one of"),
-        ("distance_without_via", "'via_link' is required"),
+        ("distance_via_without_via", "'via_link' is required"),
         ("n_links", "'n_links' must be a positive integer"),
         ("duplicated_pair", "same source and target"),
     ],
@@ -170,6 +171,24 @@ def test_check_dep_table_invalid(dependency_table, case, message):
     """Invalid dependency tables raise a ValueError explaining the problem."""
     with pytest.raises(ValueError, match=message):
         _check_dep_table(_invalid_dep_table(dependency_table, case))
+
+
+def test_check_dep_table_warns_unused_via_link(dependency_table, caplog):
+    """A via_link on a row whose link condition does not use it is reported
+    (e.g. "distance", the straight-line distance, instead of "distance_via")."""
+    table = dependency_table.copy()
+    table.loc[1, "link_condition"] = "distance"  # healthcare -> people, via road
+
+    # the climada_petals logger does not propagate to the root logger, so the
+    # capture handler has to be attached to it directly
+    logger = logging.getLogger("climada_petals")
+    logger.addHandler(caplog.handler)
+    try:
+        _check_dep_table(table)
+    finally:
+        logger.removeHandler(caplog.handler)
+
+    assert "'via_link' is only used with ['distance_via']" in caplog.text
 
 
 def test_check_dep_table_valid(dependency_table):

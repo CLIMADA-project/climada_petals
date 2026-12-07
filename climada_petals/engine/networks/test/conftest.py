@@ -219,13 +219,12 @@ def dependency_table():
             "target": ["people", "people", "healthcare"],
             "type_I": ["enduser", "enduser", "functional"],
             "type_II": ["logical", "logical", "logical"],
-            "via_link": ["none", "road", "none"],
+            "via_link": [None, "road", None],
             "thresh_func": [1, 1, 1],
-            "link_condition": ["edgecond", "distance", "edgecond"],
+            "link_condition": ["edgecond", "distance_via", "edgecond"],
             "thresh_dist": [5e6, 10e6, 10e6],
             "thresh_dur": [np.inf, np.inf, np.inf],
             "bidir_link": [False, False, False],
-            "access_cnstr": [False, True, False],
             "n_links": [1, 1, 1],
         }
     )
