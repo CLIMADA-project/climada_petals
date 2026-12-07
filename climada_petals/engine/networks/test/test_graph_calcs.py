@@ -2127,7 +2127,7 @@ def test_update_enduser_dependencies_routing(graph_calcs_with_source_fail):
         df_dependencies,
         friction_surf=None,
         rerouting=False,
-        access_check_method="routing",
+        recheck_paths=True,
     )
 
     assert people_attr(gc.graph, "access_state_road_people") == ["access undisrupted"]
@@ -2167,7 +2167,7 @@ def test_update_enduser_dependencies_propagation(graph_calcs_with_source_fail):
         df_dependencies,
         friction_surf=None,
         rerouting=False,
-        access_check_method="propagation",
+        recheck_paths=False,
     )
 
     assert people_attr(gc.graph, "actual_supply_road_people") == [1]
@@ -2202,9 +2202,9 @@ def test_calc_dependencies_distance_straight_line(graph_calcs):
     assert [(e.source, e.target) for e in dep_edges] == [(4, 0)]
 
 
-@pytest.mark.parametrize("access_check_method", ["routing", "propagation"])
+@pytest.mark.parametrize("recheck_paths", [True, False])
 def test_update_enduser_dependencies_keeps_links_without_via(
-    graph_calcs, access_check_method
+    graph_calcs, recheck_paths
 ):
     """Links not made along a via network ("distance", "duration", "edgecond")
     and not rerouted (reroute=False) are kept after a disruption: road
@@ -2234,7 +2234,7 @@ def test_update_enduser_dependencies_keeps_links_without_via(
             df_dependencies,
             friction_surf=None,
             rerouting=True,
-            access_check_method=access_check_method,
+            recheck_paths=recheck_paths,
         )
 
     # base state
@@ -2495,34 +2495,6 @@ def test_check_access_single_row_untagged_links(graph_calcs, dependency_table):
     assert people_attr(gc.graph, "access_state_healthcare_people") == [
         "access undisrupted"
     ]
-
-
-def test_update_enduser_dependencies_unknown(graph_calcs_with_source_fail):
-    """Test updating end-user dependencies"""
-    graph_calcs_with_source_fail.build_graph()
-
-    # Create end-user dependency dataframe
-    df_dependencies = pd.DataFrame(
-        {
-            "source": ["road", "healthcare"],
-            "target": ["people", "people"],
-            "type_I": ["enduser", "enduser"],
-            "via_link": ["none", "road"],
-            "link_condition": ["edgecond", "distance_via"],
-            "link_thresh": [10e6, 10e6],
-            "bidir_link": [False, False],
-            "thresh_func": [1.0, 1.0],
-            "n_links": [1, 1],
-        }
-    )
-
-    with pytest.raises(ValueError, match="Invalid access check method specified!"):
-        graph_calcs_with_source_fail.update_enduser_dependencies(
-            df_dependencies,
-            friction_surf=None,
-            rerouting=False,
-            access_check_method="blabla",
-        )
 
 
 def test_get_former_access_info(graph_calcs):
@@ -3233,7 +3205,7 @@ def test_auto_sync_update_enduser_dependencies_routing(
     gc_auto.update_enduser_dependencies(
         dependency_table,
         friction_surf=None,
-        access_check_method="routing",
+        recheck_paths=True,
         rerouting=True,
     )
 

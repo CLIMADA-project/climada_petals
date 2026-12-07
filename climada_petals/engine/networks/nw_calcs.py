@@ -217,9 +217,11 @@ def _check_dep_table(dep_table):
     # the target needs
     pairs = dep_table.groupby([DEP_SOURCE_COL, DEP_TARGET_COL], sort=False)
     for col in (TYPE_I_COL, THRESH_FUNC_COL):
-        differs = pairs[col].transform(
-            lambda values: values.nunique(dropna=False) > 1
-        ).astype(bool)
+        differs = (
+            pairs[col]
+            .transform(lambda values: values.nunique(dropna=False) > 1)
+            .astype(bool)
+        )
         if differs.any():
             raise ValueError(
                 f"Rows {_rows(differs)} of the dependency table have the same source "
@@ -442,7 +444,7 @@ class NetworkCalcs:
         demand_var="el_consumption",
         friction_surf=None,
         rerouting=True,
-        access_check_method="routing",
+        recheck_paths=True,
     ):
         """Perform cascade failure propagation on the network
 
@@ -464,18 +466,18 @@ class NetworkCalcs:
         friction_surf : object, optional
             Friction surface for duration-based access checks. Default is ``None``.
         rerouting : bool, optional
-            If ``True``, end-users whose source or path failed can be linked
-            to another functional source, for the dependencies whose optional
+            If ``True`` (and ``recheck_paths`` is on), end-users whose source or
+            path failed can be linked to another functional source, for the dependencies whose optional
             ``reroute`` column is ``True`` (the default). Dependencies with
             ``reroute=False`` (e.g. power supply) keep their links. Default is
             ``True``.
-        access_check_method : str, optional
-            Method to check end-user access. ``"routing"``: the paths of
-            ``"distance_via"`` dependencies are checked again along functional
-            via links; the other dependencies keep their links and only the
-            state of their sources counts. ``"propagation"``: access is checked
-            on preexisting links only and dependencies keep their links (no
-            rerouting). Default is ``"routing"``.
+        recheck_paths : bool, optional
+            If ``True``, the paths of ``"distance_via"`` end-user dependencies
+            are checked again along functional via links, and end-users are
+            rerouted as described for ``rerouting``; the other dependencies
+            keep their links and only the state of their sources counts. If
+            ``False``, all dependencies keep their links (no path check, no
+            rerouting). Default is ``True``.
 
         Raises
         ------
@@ -525,7 +527,7 @@ class NetworkCalcs:
             self.dep_table,
             friction_surf,
             rerouting=rerouting,
-            access_check_method=access_check_method,
+            recheck_paths=recheck_paths,
         )
 
         # update network

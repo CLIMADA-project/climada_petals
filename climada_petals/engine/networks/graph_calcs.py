@@ -67,7 +67,7 @@ LINK_CONDITIONS = (LINK_DISTANCE, LINK_DISTANCE_VIA, LINK_DURATION, LINK_EDGECON
 
 LINK_CONDITIONS_RECHECKED = (LINK_DISTANCE_VIA,)
 """Link conditions whose path along ``via_link`` is checked again after a
-disruption (end-user dependencies, ``access_check_method="routing"``). Links
+disruption (end-user dependencies, ``recheck_paths=True``). Links
 made with the other conditions are kept; only the state of their source
 counts."""
 
@@ -145,9 +145,11 @@ def _dependency_groups(df_dependencies, type_I):
     for col in (TYPE_I_COL, THRESH_FUNC_COL):
         if col not in df_dependencies.columns:
             continue
-        differs = pairs[col].transform(
-            lambda values: values.nunique(dropna=False) > 1
-        ).astype(bool)
+        differs = (
+            pairs[col]
+            .transform(lambda values: values.nunique(dropna=False) > 1)
+            .astype(bool)
+        )
         if differs.any():
             names = sorted(
                 {
@@ -1444,7 +1446,9 @@ class GraphCalcs:
 
         for rows in _dependency_groups(df_dependencies, FUNCTIONAL_TYPE):
             row = rows[0]
-            if any(r.get(LINK_CONDITION_COL) in LINK_CONDITIONS_RECHECKED for r in rows):
+            if any(
+                r.get(LINK_CONDITION_COL) in LINK_CONDITIONS_RECHECKED for r in rows
+            ):
                 # TODO: Implement
                 LOGGER.warning(
                     "Paths of functional dependencies are not checked again after "
@@ -1465,7 +1469,7 @@ class GraphCalcs:
         self,
         df_dependencies,
         friction_surf,
-        access_check_method="routing",
+        recheck_paths=True,
         rerouting=True,
     ):
         """Update end-user dependencies for the cascade
@@ -1476,18 +1480,18 @@ class GraphCalcs:
             Dependency table. Only rows with ``type_I == 'enduser'`` are used.
         friction_surf : object or None
             Friction surface used for routing when applicable.
-        access_check_method : str, optional
-            Method to check access, either ``"routing"`` or ``"propagation"``.
-            With ``"routing"``, the paths of ``"distance_via"`` dependencies
-            are checked again along functional via links, and targets of
+        recheck_paths : bool, optional
+            If ``True``, the paths of ``"distance_via"`` dependencies are
+            checked again along functional via links, and targets of
             dependencies that can be rerouted (see ``rerouting``) are linked
             again to functional sources; the other dependencies keep their
-            links and only propagate their sources' capacity. With
-            ``"propagation"``, all dependencies keep their links and only
-            propagate capacity. Default is ``"routing"``.
+            links and only propagate their sources' capacity. If ``False``,
+            all dependencies keep their links and only propagate capacity (no
+            path check, no rerouting). Default is
+            ``True``.
         rerouting : bool, optional
             Whether targets can switch to another functional source
-            (``access_check_method="routing"`` only). Applies to the rows
+            (``recheck_paths=True`` only). Applies to the rows
             whose optional ``reroute`` column is ``True`` (the default); rows
             with ``reroute=False`` (e.g. power supply, wired to its line)
             keep their links. ``False`` keeps the links of all rows. Default
@@ -1504,15 +1508,7 @@ class GraphCalcs:
         Targets that are linked again get a supply of 1 or 0 depending on
         whether they reach a functional source; source capacities below 1
         only affect dependencies that keep their links.
-
-        Raises
-        ------
-        ValueError
-            If ``access_check_method`` is not ``"routing"`` or ``"propagation"``.
         """
-
-        if access_check_method not in ("routing", "propagation"):
-            raise ValueError("Invalid access check method specified!")
 
         for rows in _dependency_groups(df_dependencies, ENDUSER_TYPE):
             row = rows[0]
@@ -1520,12 +1516,12 @@ class GraphCalcs:
                 r[LINK_CONDITION_COL] in LINK_CONDITIONS_RECHECKED for r in rows
             )
             reroute = rerouting and any(_reroute_row(r) for r in rows)
-            if access_check_method == "routing" and (recheck or reroute):
+            if recheck_paths and (recheck or reroute):
                 self._check_access(rows, friction_surf, rerouting=rerouting)
             else:
                 if recheck:
                     LOGGER.info(
-                        "access_check_method='propagation': paths from %s to %s "
+                        "recheck_paths=False: paths from %s to %s "
                         "are not checked again, only the state of the sources.",
                         row.source,
                         row.target,

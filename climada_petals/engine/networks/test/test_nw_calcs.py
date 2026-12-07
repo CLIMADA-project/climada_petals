@@ -391,11 +391,12 @@ def test_cascade_no_failure(network_calcs, rerouting):
     ]
 
 
-def test_cascade_no_failure_propagation(network_calcs):
-    """The 'propagation' access check gives the same result without failures."""
+def test_cascade_no_failure_without_path_checks(network_calcs):
+    """Without path checks (recheck_paths=False), the result is the same
+    without failures."""
     prepared_network_calcs(network_calcs)
 
-    network_calcs.cascade(access_check_method="propagation")
+    network_calcs.cascade(recheck_paths=False)
 
     network = network_calcs.network
     assert people_values(network, "actual_supply_road_people") == [1]
