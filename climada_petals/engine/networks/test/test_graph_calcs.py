@@ -2320,6 +2320,66 @@ def test_update_enduser_dependencies_reroute_without_via(
         assert sources == [other_hospital]
 
 
+def test_calc_dependencies_tags_link_condition(graph_calcs):
+    """Dependency links carry the link condition that created them."""
+    graph_calcs.network.initialize_funcstates()
+    graph_calcs.build_graph()
+
+    for link_condition in ("distance", "distance_via"):
+        graph_calcs.calc_dependencies(
+            source_attrs={"ci_type": "healthcare"},
+            target_attrs={"ci_type": "people"},
+            via_attrs={"ci_type": "road"},
+            link_attrs={"ci_type": "dependency_healthcare_people"},
+            link_condition=link_condition,
+            dist_thresh=10e6,
+            dur_thresh=np.inf,
+            k=1,
+            bidir_link=False,
+        )
+
+    dep_edges = graph_calcs.graph.es.select(ci_type="dependency_healthcare_people")
+    assert [(e.source, e.target, e["link_condition"]) for e in dep_edges] == [
+        (4, 0, "distance"),
+        (4, 0, "distance_via"),
+    ]
+    # other edges are not tagged
+    assert set(graph_calcs.graph.es.select(ci_type="road")["link_condition"]) == {
+        None
+    }
+
+
+@pytest.mark.parametrize("n_links", [1, 2])
+def test_propagate_check_fail_counts_source_once(graph_calcs, n_links):
+    """A source linked to a target by several dependency edges (several link
+    conditions) contributes its capacity once: 0.6 < thresh_func = 1."""
+    graph_calcs.network.initialize_funcstates()
+    graph_calcs.build_graph()
+    for link_condition in ("distance", "distance_via")[:n_links]:
+        graph_calcs.calc_dependencies(
+            source_attrs={"ci_type": "healthcare"},
+            target_attrs={"ci_type": "people"},
+            via_attrs={"ci_type": "road"},
+            link_attrs={"ci_type": "dependency_healthcare_people"},
+            link_condition=link_condition,
+            dist_thresh=10e6,
+            dur_thresh=np.inf,
+            k=1,
+            bidir_link=False,
+        )
+    graph_calcs.graph.vs["capacity_healthcare_people"] = 0
+    graph_calcs.graph.vs.select(ci_type="healthcare")["capacity_healthcare_people"] = 0.6
+    graph_calcs.graph.vs.select(ci_type="people")["capacity_healthcare_people"] = -1
+    graph_calcs.graph.vs["actual_supply_healthcare_people"] = 0
+    graph_calcs.graph.vs["access_state_healthcare_people"] = "undefined"
+
+    graph_calcs._propagate_check_fail(
+        source="healthcare", target="people", type_I="enduser", thresh_func=1
+    )
+
+    assert people_attr(graph_calcs.graph, "actual_supply_healthcare_people") == [0]
+
+
 def test_update_enduser_dependencies_unknown(graph_calcs_with_source_fail):
     """Test updating end-user dependencies"""
     graph_calcs_with_source_fail.build_graph()

@@ -149,6 +149,12 @@ def _invalid_dep_table(dependency_table, case):
         table.loc[0, "link_condition"] = "nicest"
     elif case == "distance_via_without_via":
         table.loc[1, "via_link"] = None  # row 1: healthcare -> people, "distance_via"
+    elif case == "link_thresh_missing":
+        table.loc[1, "link_thresh"] = None  # row 1: "distance_via"
+    elif case == "link_thresh_negative":
+        table.loc[1, "link_thresh"] = -5
+    elif case == "old_thresh_columns":
+        table = table.drop(columns="link_thresh").assign(thresh_dist=10e6)
     elif case == "reroute":
         table["reroute"] = [True, "yes", None]
     elif case == "n_links":
@@ -165,6 +171,9 @@ def _invalid_dep_table(dependency_table, case):
         ("type_I", "'type_I' must be"),
         ("link_condition", "'link_condition' must be one of"),
         ("distance_via_without_via", "'via_link' is required"),
+        ("link_thresh_missing", "'link_thresh' must be a positive number"),
+        ("link_thresh_negative", "'link_thresh' must be a positive number"),
+        ("old_thresh_columns", "were replaced by 'link_thresh'"),
         ("reroute", "'reroute' must be True, False or empty"),
         ("n_links", "'n_links' must be a positive integer"),
         ("duplicated_pair", "same source and target"),
@@ -192,6 +201,21 @@ def test_check_dep_table_warns_unused_via_link(dependency_table, caplog):
         logger.removeHandler(caplog.handler)
 
     assert "'via_link' is only used with ['distance_via']" in caplog.text
+
+
+def test_check_dep_table_warns_unused_link_thresh(dependency_table, caplog):
+    """A link_thresh on an "edgecond" row is reported as ignored."""
+    table = dependency_table.copy()
+    table.loc[0, "link_thresh"] = 5e6  # row 0: road -> people, "edgecond"
+
+    logger = logging.getLogger("climada_petals")
+    logger.addHandler(caplog.handler)
+    try:
+        _check_dep_table(table)
+    finally:
+        logger.removeHandler(caplog.handler)
+
+    assert "'link_thresh' is not used with ['edgecond']" in caplog.text
 
 
 def test_check_dep_table_valid(dependency_table):

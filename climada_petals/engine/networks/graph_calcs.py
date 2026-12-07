@@ -1105,8 +1105,10 @@ class GraphCalcs:
         via_attrs : dict
             Via edge filters.
         link_attrs : dict
-            Attributes assigned to new dependency edges.
-            If ``ci_type`` is not specified, it defaults to
+            Attributes assigned to new dependency edges. The attribute
+            ``link_condition`` is set to ``link_condition``, so that links
+            made with different methods for the same source and target can be
+            told apart. If ``ci_type`` is not specified, it defaults to
             ``"dependency_{source}_{target}"``. The cascade only recognises
             dependency edges under this name: edges created with another
             ``ci_type`` are ignored by it (a warning is logged).
@@ -1156,6 +1158,9 @@ class GraphCalcs:
                 link_attrs[CI_TYPE_COL],
                 dependency_name,
             )
+        # tag the links with their method, so that dependencies modelled with
+        # several methods (several rows per source-target pair) can be told apart
+        link_attrs[LINK_CONDITION_COL] = link_condition
         if link_condition == LINK_DISTANCE:
             self.link_vertices_closest_k(
                 source_attrs=source_attrs,
@@ -1209,7 +1214,9 @@ class GraphCalcs:
         fail (functional dependencies) or lose their supply (enduser
         dependencies). Other edges between source and target nodes, e.g.
         physical links, are ignored, so the result does not depend on the
-        direction in which such edges are stored.
+        direction in which such edges are stored. A source linked to a target
+        by several dependency edges (several link conditions for the same
+        dependency) counts once.
 
         Parameters
         ----------
@@ -1244,7 +1251,12 @@ class GraphCalcs:
         edge_targets = np.array([edge.target for edge in dep_edges], dtype=int)
         valid = (ci_types[edge_sources] == source) & (ci_types[edge_targets] == target)
         edge_sources, edge_targets = edge_sources[valid], edge_targets[valid]
-        if len(edge_sources) == 0:
+        if len(edge_sources) > 0:
+            # a source linked to the same target by several methods (several
+            # dependency rows) counts once
+            pairs = np.unique(np.stack([edge_sources, edge_targets], axis=1), axis=0)
+            edge_sources, edge_targets = pairs[:, 0], pairs[:, 1]
+        else:
             LOGGER.warning(
                 "No %s edges found: no capacity is propagated from %s to %s. "
                 "Make sure dependency edges have been created beforehand.",
