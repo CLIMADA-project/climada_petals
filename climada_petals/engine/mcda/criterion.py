@@ -42,6 +42,8 @@ class Criterion(CategorizedObject, WeightedItemZeroOne):
         categories: CategoryLike | Sequence[CategoryLike] | None = None,
         space: CategorySpace | None = None,
         data: pd.Series | None = None,
+        best_value: float | None = None,
+        worst_value: float | None = None,
         obj_maximize: bool = True,
         base_weight: float = DEFAULT_CRITERION_BASE_WEIGHT,
     ) -> None:
@@ -53,6 +55,8 @@ class Criterion(CategorizedObject, WeightedItemZeroOne):
         self.data = data
         self.data.name = name
         self.obj_maximize = obj_maximize
+        self.best_value = best_value
+        self.worst_value = worst_value
 
     def __repr__(self, indent=4) -> str:
         """

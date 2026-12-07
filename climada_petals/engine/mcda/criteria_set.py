@@ -426,10 +426,45 @@ class CriteriaSet:
         active_names = self.selected_criteria
         return self.criteria_matrix[active_names]
 
+    def reference_matrix(self, matrix: pd.DataFrame) -> pd.DataFrame:
+        """
+        Reference points in the higher-is-better space.
+
+        Anchors missing on a criterion are filled from the data.
+
+        Parameters
+        ----------
+        matrix : pandas.DataFrame
+            Active criteria matrix, already sign-flipped for cost criteria.
+
+        Returns
+        -------
+        pandas.DataFrame
+            Rows ``"worst"`` and ``"best"``, one column per criterion.
+
+        Raises
+        ------
+        ValueError
+            If ``best <= worst`` for any criterion after the sign flip.
+        """
+        sign = self.criteria_types.loc[matrix.columns]
+        ref = pd.DataFrame({"worst": matrix.min(), "best": matrix.max()}).T
+        for name in matrix.columns:
+            crit = self.get_criterion(name)
+            if crit.best_value is not None:
+                ref.loc["best", name] = sign[name] * crit.best_value
+            if crit.worst_value is not None:
+                ref.loc["worst", name] = sign[name] * crit.worst_value
+        bad = ref.columns[ref.loc["best"] <= ref.loc["worst"]]
+        if len(bad):
+            raise ValueError(f"best must be better than worst for: {list(bad)}")
+        return ref
+
     def normalized_criteria_matrix(
         self,
         scaler=None,
-    ) -> pd.DataFrame:
+        return_reference=False
+    ) -> pd.DataFrame | tuple[pd.DataFrame, pd.DataFrame]:
         """Criteria matrix normalized using a scikit-learn-compatible scaler.
 
         Only active criteria (non-zero total weight) are included. Cost-type
@@ -448,21 +483,29 @@ class CriteriaSet:
             Normalized criteria matrix with same index and columns as
             ``active_criteria_matrix``.
         """
-        if scaler is None:
-            scaler = MinMaxScaler()
-
-        matrix = self.active_criteria_matrix
+        scaler = scaler or MinMaxScaler()
+        matrix = self.active_criteria_matrix.copy()
         types = self.criteria_types.loc[matrix.columns]
         cost_cols = types[types == -1].index
         matrix[cost_cols] *= -1
 
+        ref = self.reference_matrix(matrix)
+        scaler.fit(ref)
         x_norm = pd.DataFrame(
-            scaler.fit_transform(matrix),
+            scaler.transform(matrix),
             index=matrix.index,
             columns=matrix.columns,
         )
+        if not return_reference:
+            return x_norm
 
-        return x_norm
+        ref_norm = pd.DataFrame(
+            scaler.transform(ref),
+            index=ref.index,
+            columns=ref.columns,
+        )
+
+        return x_norm, ref_norm
 
     def score_matrix(
         self,
@@ -488,15 +531,14 @@ class CriteriaSet:
         if isinstance(approach, str):
             approach = MCDAApproach(approach.lower())
 
-        fn = APPROACH_FN[approach]
+        x_norm, ref_norm = self.normalized_criteria_matrix(scaler, return_reference=True)
+        weights = self.effective_weights()
 
-        matrix = self.normalized_criteria_matrix(scaler=scaler)
+        #weights = raw_weights / raw_weights.sum()  # normalise to sum=1
 
-        raw_weights = self.effective_weights()
-        weights = raw_weights / raw_weights.sum()  # normalise to sum=1
+        scores = APPROACH_FN[approach](x_norm.values, weights.values, ideal_best=ref_norm.loc["best"].values, ideal_worst=ref_norm.loc["worst"].values)
 
-        scores = fn(matrix.values, weights.values)
-        return pd.Series(scores, index=matrix.index, name=approach.value).sort_values(
+        return pd.Series(scores, index=x_norm.index, name=approach.value).sort_values(
             ascending=False
         )
 
