@@ -149,6 +149,8 @@ def _invalid_dep_table(dependency_table, case):
         table.loc[0, "link_condition"] = "nicest"
     elif case == "distance_via_without_via":
         table.loc[1, "via_link"] = None  # row 1: healthcare -> people, "distance_via"
+    elif case == "reroute":
+        table["reroute"] = [True, "yes", None]
     elif case == "n_links":
         table.loc[0, "n_links"] = 0
     elif case == "duplicated_pair":
@@ -163,6 +165,7 @@ def _invalid_dep_table(dependency_table, case):
         ("type_I", "'type_I' must be"),
         ("link_condition", "'link_condition' must be one of"),
         ("distance_via_without_via", "'via_link' is required"),
+        ("reroute", "'reroute' must be True, False or empty"),
         ("n_links", "'n_links' must be a positive integer"),
         ("duplicated_pair", "same source and target"),
     ],

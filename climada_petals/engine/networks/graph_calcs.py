@@ -51,6 +51,9 @@ N_LINKS_COL = "n_links"
 THRESH_FUNC_COL = "thresh_func"
 THRESH_DIST_COL = "thresh_dist"
 THRESH_DUR_COL = "thresh_dur"
+REROUTE_COL = "reroute"
+"""Optional column: whether the targets of an end-user dependency can switch to
+another functional source after a disruption (default ``True``)."""
 
 # Values of the link_condition column
 LINK_DISTANCE = "distance"
@@ -86,6 +89,15 @@ def _dependency_name(source, target):
         ``"dependency_{source}_{target}"``
     """
     return f"dependency_{source}_{target}"
+
+
+def _reroute_row(row):
+    """Value of the optional ``reroute`` column of a dependency row
+
+    Missing column or empty value means ``True``.
+    """
+    value = row.get(REROUTE_COL, True)
+    return True if pd.isna(value) else bool(value)
 
 
 class GraphCalcs:
@@ -1374,15 +1386,25 @@ class GraphCalcs:
         access_check_method : str, optional
             Method to check access, either ``"routing"`` or ``"propagation"``.
             With ``"routing"``, the paths of ``"distance_via"`` dependencies
-            are checked again along functional via links (and targets can
-            switch to another source, see ``rerouting``); the links of the
-            other dependencies are kept and only their sources' capacity is
-            propagated. With ``"propagation"``, all dependencies keep their
-            links and only propagate capacity. Default is ``"routing"``.
+            are checked again along functional via links, and targets of
+            dependencies that can be rerouted (see ``rerouting``) are linked
+            again to functional sources; the other dependencies keep their
+            links and only propagate their sources' capacity. With
+            ``"propagation"``, all dependencies keep their links and only
+            propagate capacity. Default is ``"routing"``.
         rerouting : bool, optional
-            Whether targets of ``"distance_via"`` dependencies can switch to
-            alternative sources (``access_check_method="routing"`` only).
-            Default is ``True``.
+            Whether targets can switch to another functional source
+            (``access_check_method="routing"`` only). Applies to the rows
+            whose optional ``reroute`` column is ``True`` (the default); rows
+            with ``reroute=False`` (e.g. power supply, wired to its line)
+            keep their links. ``False`` keeps the links of all rows. Default
+            is ``True``.
+
+        Notes
+        -----
+        Targets that are linked again get a supply of 1 or 0 depending on
+        whether they reach a functional source; source capacities below 1
+        only affect dependencies that keep their links.
 
         Raises
         ------
@@ -1397,8 +1419,9 @@ class GraphCalcs:
             if access_check_method not in ("routing", "propagation"):
                 raise ValueError("Invalid access check method specified!")
             recheck = row[LINK_CONDITION_COL] in LINK_CONDITIONS_RECHECKED
-            if access_check_method == "routing" and recheck:
-                self._check_access(row, friction_surf, rerouting=rerouting)
+            reroute = rerouting and _reroute_row(row)
+            if access_check_method == "routing" and (recheck or reroute):
+                self._check_access(row, friction_surf, rerouting=reroute)
             else:
                 if recheck:
                     LOGGER.info(
@@ -1456,10 +1479,12 @@ class GraphCalcs:
         # Delete existing dependencies to recompute from scratch
         self.graph.delete_edges(ci_type=dependency_name)
 
+        recheck = row[LINK_CONDITION_COL] in LINK_CONDITIONS_RECHECKED
         self.calc_dependencies(
             source_attrs={CI_TYPE_COL: row["source"], TOTAL_FUNC_STATE_COL: 1},
             target_attrs={CI_TYPE_COL: row["target"]},
-            # paths may only use functional via edges
+            # paths may only use functional via edges (only used by
+            # "distance_via", the other link conditions ignore via_attrs)
             via_attrs={CI_TYPE_COL: row["via_link"], TOTAL_FUNC_STATE_COL: 1},
             link_attrs={CI_TYPE_COL: dependency_name},
             link_condition=row["link_condition"],
@@ -1468,6 +1493,15 @@ class GraphCalcs:
             k=row["n_links"],
             bidir_link=False,  # dependencies are directed
         )
+
+        # Targets linked to a functional source
+        ppl_new_access = [
+            edge.target for edge in self.graph.es.select(ci_type=dependency_name)
+        ]
+
+        if not recheck:
+            # no via network: nothing more to reach if via links were functional
+            return ppl_new_access, ppl_new_access
 
         # Targets that could have access if all via links were functional:
         # same links, without requiring functional via edges
@@ -1490,10 +1524,6 @@ class GraphCalcs:
         ]
         # Delete temporary edges
         self.graph.delete_edges(ci_type="new_" + dependency_name)
-
-        # Re-query after all edge deletions to get fresh edge objects
-        es_access_new = self.graph.es.select(ci_type=dependency_name)
-        ppl_new_access = [edge.target for edge in es_access_new]
 
         return ppl_new_access, ppl_access_all_via
 
@@ -1717,9 +1747,11 @@ class GraphCalcs:
         """Check and update access states for end-user dependencies
 
         Used for dependencies whose ``link_condition`` is in
-        ``LINK_CONDITIONS_RECHECKED`` (``"distance_via"``): the path from each
-        target to its source along functional ``via_link`` edges is checked
-        again, and targets can switch to another source if ``rerouting``.
+        ``LINK_CONDITIONS_RECHECKED`` (``"distance_via"``), and for
+        dependencies whose targets can switch to another source
+        (``rerouting``). For ``"distance_via"``, the path from each target to
+        its source along functional ``via_link`` edges is checked again. With
+        ``rerouting``, the targets are linked again to functional sources.
 
         Parameters
         ----------

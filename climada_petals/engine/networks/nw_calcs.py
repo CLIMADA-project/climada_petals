@@ -18,6 +18,7 @@ with CLIMADA. If not, see <https://www.gnu.org/licenses/>.
 
 import logging
 
+import numpy as np
 import pandas as pd
 
 from climada_petals.engine.networks.nw_base import (
@@ -38,6 +39,7 @@ from climada_petals.engine.networks.graph_calcs import (
     THRESH_FUNC_COL,
     THRESH_DIST_COL,
     THRESH_DUR_COL,
+    REROUTE_COL,
     LINK_CONDITIONS,
     LINK_DISTANCE_VIA,
 )
@@ -76,8 +78,9 @@ def _check_dep_table(dep_table):
         ``type_I`` is not ``"functional"`` or ``"enduser"``,
         ``link_condition`` is not one of ``LINK_CONDITIONS``, a
         ``"distance_via"`` row has no ``via_link``, ``n_links`` is not a positive
-        integer, or the same source-target pair appears in more than one
-        row. The message names the rows concerned.
+        integer, the optional ``reroute`` column holds something else than
+        ``True``, ``False`` or an empty value, or the same source-target pair
+        appears in more than one row. The message names the rows concerned.
 
     Notes
     -----
@@ -141,6 +144,16 @@ def _check_dep_table(dep_table):
             list(LINK_CONDITIONS_WITH_VIA),
             LINK_DISTANCE_VIA,
         )
+
+    if REROUTE_COL in dep_table.columns:
+        bad_reroute = ~dep_table[REROUTE_COL].map(
+            lambda value: pd.isna(value) or isinstance(value, (bool, np.bool_))
+        )
+        if bad_reroute.any():
+            raise ValueError(
+                f"Rows {_rows(bad_reroute)} of the dependency table: "
+                f"'{REROUTE_COL}' must be True, False or empty (True)."
+            )
 
     n_links = pd.to_numeric(dep_table[N_LINKS_COL], errors="coerce")
     bad_n = ~((n_links >= 1) & (n_links % 1 == 0))
@@ -394,16 +407,18 @@ class NetworkCalcs:
         friction_surf : object, optional
             Friction surface for duration-based access checks. Default is ``None``.
         rerouting : bool, optional
-            If ``True``, end-users of ``"distance_via"`` dependencies whose
-            source or path failed can be linked to another source. Default is
+            If ``True``, end-users whose source or path failed can be linked
+            to another functional source, for the dependencies whose optional
+            ``reroute`` column is ``True`` (the default). Dependencies with
+            ``reroute=False`` (e.g. power supply) keep their links. Default is
             ``True``.
         access_check_method : str, optional
             Method to check end-user access. ``"routing"``: the paths of
             ``"distance_via"`` dependencies are checked again along functional
             via links; the other dependencies keep their links and only the
             state of their sources counts. ``"propagation"``: access is checked
-            on preexisting links only and dependencies keep their links.
-            Default is ``"routing"``.
+            on preexisting links only and dependencies keep their links (no
+            rerouting). Default is ``"routing"``.
 
         Raises
         ------

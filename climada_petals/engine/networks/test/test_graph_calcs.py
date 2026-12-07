@@ -2211,8 +2211,8 @@ def test_update_enduser_dependencies_keeps_links_without_via(
     graph_calcs, access_check_method
 ):
     """Links not made along a via network ("distance", "duration", "edgecond")
-    are kept after a disruption: road failures are ignored, only the state of
-    the source counts."""
+    and not rerouted (reroute=False) are kept after a disruption: road
+    failures are ignored, only the state of the source counts."""
     gc = graph_calcs
     df_dependencies = pd.DataFrame(
         {
@@ -2226,6 +2226,7 @@ def test_update_enduser_dependencies_keeps_links_without_via(
             "bidir_link": [False],
             "thresh_func": [1.0],
             "n_links": [1],
+            "reroute": [False],
         }
     )
     gc.network.initialize_funcstates()
@@ -2263,6 +2264,66 @@ def test_update_enduser_dependencies_keeps_links_without_via(
         "access disrupted"
     ]
     assert people_attr(gc.graph, "actual_supply_healthcare_people") == [0]
+
+
+@pytest.mark.parametrize(
+    "reroute, rerouting, exp_state, exp_supply",
+    [
+        # the target switches to the other hospital
+        (True, True, "access new source", 1),
+        # the dependency keeps its link (e.g. power supply)
+        (False, True, "access disrupted", 0),
+        # rerouting switched off for the whole cascade
+        (True, False, "access disrupted", 0),
+    ],
+)
+def test_update_enduser_dependencies_reroute_without_via(
+    graph_calcs_with_remote_node, reroute, rerouting, exp_state, exp_supply
+):
+    """With rerouting, targets of a "distance" (straight-line) dependency are
+    linked to another functional source when theirs fails, unless the row has
+    reroute=False or rerouting is switched off for the cascade."""
+    gc = graph_calcs_with_remote_node
+    df_dependencies = pd.DataFrame(
+        {
+            "source": ["healthcare"],
+            "target": ["people"],
+            "type_I": ["enduser"],
+            "via_link": [None],
+            "link_condition": ["distance"],
+            "thresh_dist": [10e6],
+            "thresh_dur": [np.inf],
+            "bidir_link": [False],
+            "thresh_func": [1.0],
+            "n_links": [1],
+            "reroute": [reroute],
+        }
+    )
+    gc.network.initialize_funcstates()
+    gc.network.initialize_capacity(df_dependencies)
+    gc.network.initialize_supply(df_dependencies)
+    make_enduser_dependencies(gc, df_dependencies)
+
+    def update():
+        gc.update_enduser_dependencies(
+            df_dependencies, friction_surf=None, rerouting=rerouting
+        )
+
+    update()  # base state
+    dep_edges = gc.graph.es.select(ci_type="dependency_healthcare_people")
+    (linked_hospital,) = [e.source for e in dep_edges]
+    other_hospital = ({4, 5} - {linked_hospital}).pop()
+
+    gc.graph.vs[linked_hospital]["func_tot"] = 0
+    update()
+
+    assert people_attr(gc.graph, "access_state_healthcare_people") == [exp_state]
+    assert people_attr(gc.graph, "actual_supply_healthcare_people") == [exp_supply]
+    sources = [
+        e.source for e in gc.graph.es.select(ci_type="dependency_healthcare_people")
+    ]
+    if exp_state == "access new source":
+        assert sources == [other_hospital]
 
 
 def test_update_enduser_dependencies_unknown(graph_calcs_with_source_fail):
