@@ -49,8 +49,10 @@ LINK_CONDITION_COL = "link_condition"
 VIA_LINK_COL = "via_link"
 N_LINKS_COL = "n_links"
 THRESH_FUNC_COL = "thresh_func"
-THRESH_DIST_COL = "thresh_dist"
-THRESH_DUR_COL = "thresh_dur"
+LINK_THRESH_COL = "link_thresh"
+"""Threshold of the link condition: maximum distance in meters for
+``"distance"`` / ``"distance_via"``, maximum travel time in minutes for
+``"duration"``; not used for ``"edgecond"``."""
 REROUTE_COL = "reroute"
 """Optional column: whether the targets of an end-user dependency can switch to
 another functional source after a disruption (default ``True``)."""
@@ -89,6 +91,31 @@ def _dependency_name(source, target):
         ``"dependency_{source}_{target}"``
     """
     return f"dependency_{source}_{target}"
+
+
+def _link_thresholds(row):
+    """Distance and duration thresholds of a dependency row
+
+    Converts the ``link_thresh`` column into the ``dist_thresh`` and
+    ``dur_thresh`` arguments of ``GraphCalcs.calc_dependencies``.
+
+    Parameters
+    ----------
+    row : pd.Series
+        Dependency row with ``link_condition`` and ``link_thresh``.
+
+    Returns
+    -------
+    tuple
+        ``(dist_thresh, dur_thresh)``. For ``"duration"``, ``dist_thresh`` is
+        ``np.inf`` (no straight-line pre-selection of candidate sources).
+    """
+    condition = row[LINK_CONDITION_COL]
+    if condition in (LINK_DISTANCE, LINK_DISTANCE_VIA):
+        return row[LINK_THRESH_COL], None
+    if condition == LINK_DURATION:
+        return np.inf, row[LINK_THRESH_COL]
+    return None, None
 
 
 def _reroute_row(row):
@@ -1480,6 +1507,7 @@ class GraphCalcs:
         self.graph.delete_edges(ci_type=dependency_name)
 
         recheck = row[LINK_CONDITION_COL] in LINK_CONDITIONS_RECHECKED
+        dist_thresh, dur_thresh = _link_thresholds(row)
         self.calc_dependencies(
             source_attrs={CI_TYPE_COL: row["source"], TOTAL_FUNC_STATE_COL: 1},
             target_attrs={CI_TYPE_COL: row["target"]},
@@ -1488,8 +1516,8 @@ class GraphCalcs:
             via_attrs={CI_TYPE_COL: row["via_link"], TOTAL_FUNC_STATE_COL: 1},
             link_attrs={CI_TYPE_COL: dependency_name},
             link_condition=row["link_condition"],
-            dist_thresh=row["thresh_dist"],
-            dur_thresh=row["thresh_dur"],
+            dist_thresh=dist_thresh,
+            dur_thresh=dur_thresh,
             k=row["n_links"],
             bidir_link=False,  # dependencies are directed
         )
@@ -1511,8 +1539,8 @@ class GraphCalcs:
             via_attrs={CI_TYPE_COL: row["via_link"]},  # No func_tot requirement
             link_attrs={CI_TYPE_COL: "new_" + dependency_name},
             link_condition=row["link_condition"],
-            dist_thresh=row["thresh_dist"],
-            dur_thresh=row["thresh_dur"],
+            dist_thresh=dist_thresh,
+            dur_thresh=dur_thresh,
             k=row["n_links"],
             bidir_link=False,  # dependencies are directed
         )
@@ -1565,7 +1593,7 @@ class GraphCalcs:
                         mode="all",  # Treat as undirected for connectivity check
                     )
                     # If path exists and is within threshold, keep the edge
-                    if dist[0][0] < row["thresh_dist"]:
+                    if dist[0][0] < row[LINK_THRESH_COL]:
                         pairs_to_keep.append((source, target))
                 except (IndexError, ValueError):
                     # No path exists, edge should be removed

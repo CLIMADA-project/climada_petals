@@ -222,8 +222,7 @@ def dependency_table():
             "via_link": [None, "road", None],
             "thresh_func": [1, 1, 1],
             "link_condition": ["edgecond", "distance_via", "edgecond"],
-            "thresh_dist": [5e6, 10e6, 10e6],
-            "thresh_dur": [np.inf, np.inf, np.inf],
+            "link_thresh": [None, 10e6, None],
             "bidir_link": [False, False, False],
             "n_links": [1, 1, 1],
         }

@@ -48,7 +48,7 @@ def make_enduser_dependencies(graph_calcs, dep_table):
             via_attrs={"ci_type": "road"},
             link_attrs={"ci_type": f"dependency_{row.source}_{row.target}"},
             link_condition=row.link_condition,
-            dist_thresh=row.thresh_dist,
+            dist_thresh=row.link_thresh,
             dur_thresh=np.inf,
             k=1,
             bidir_link=row.bidir_link,
@@ -1463,7 +1463,7 @@ def test_check_access_basic_undisrupted(graph_calcs, dependency_table):
             via_attrs={"ci_type": "road"},
             link_attrs={"ci_type": f"dependency_{row.source}_{row.target}"},
             link_condition=row["link_condition"],
-            dist_thresh=row["thresh_dist"],
+            dist_thresh=row["link_thresh"],
             dur_thresh=np.inf,
             k=1,
             bidir_link=row["bidir_link"],
@@ -1498,7 +1498,7 @@ def test_check_access_with_rerouting_undisrupted(graph_calcs, dependency_table):
             via_attrs={"ci_type": "road"},
             link_attrs={"ci_type": f"dependency_{row.source}_{row.target}"},
             link_condition=row["link_condition"],
-            dist_thresh=row["thresh_dist"],
+            dist_thresh=row["link_thresh"],
             dur_thresh=np.inf,
             k=1,
             bidir_link=row["bidir_link"],
@@ -1534,7 +1534,7 @@ def test_check_access_with_rerouting_failed_source(
         via_attrs={"ci_type": "road"},
         link_attrs={"ci_type": f"dependency_{row.source}_{row.target}"},
         link_condition=row["link_condition"],
-        dist_thresh=row["thresh_dist"],
+        dist_thresh=row["link_thresh"],
         dur_thresh=np.inf,
         k=1,
         bidir_link=row["bidir_link"],
@@ -1572,7 +1572,7 @@ def test_check_access_with_rerouting_via_disrupted(
         via_attrs={"ci_type": "road"},
         link_attrs={"ci_type": f"dependency_{row.source}_{row.target}"},
         link_condition=row["link_condition"],
-        dist_thresh=row["thresh_dist"],
+        dist_thresh=row["link_thresh"],
         dur_thresh=np.inf,
         k=1,
         bidir_link=row["bidir_link"],
@@ -1610,7 +1610,7 @@ def test_check_access_with_rerouting_new_source(
         via_attrs={"ci_type": "road"},
         link_attrs={"ci_type": f"dependency_{row.source}_{row.target}"},
         link_condition=row["link_condition"],
-        dist_thresh=row["thresh_dist"],
+        dist_thresh=row["link_thresh"],
         dur_thresh=np.inf,
         k=1,
         bidir_link=row["bidir_link"],
@@ -1649,7 +1649,7 @@ def test_check_access_without_rerouting_via_disrupted(
         via_attrs={"ci_type": "road"},
         link_attrs={"ci_type": f"dependency_{row.source}_{row.target}"},
         link_condition=row["link_condition"],
-        dist_thresh=row["thresh_dist"],
+        dist_thresh=row["link_thresh"],
         dur_thresh=np.inf,
         k=1,
         bidir_link=row["bidir_link"],
@@ -1687,7 +1687,7 @@ def test_check_access_without_rerouting_failed_source(
         via_attrs={"ci_type": "road"},
         link_attrs={"ci_type": f"dependency_{row.source}_{row.target}"},
         link_condition=row["link_condition"],
-        dist_thresh=row["thresh_dist"],
+        dist_thresh=row["link_thresh"],
         dur_thresh=np.inf,
         k=1,
         bidir_link=row["bidir_link"],
@@ -1740,9 +1740,8 @@ def test_check_access_no_rerouting_constraint_all_functional(graph_calcs):
             "target": "people",
             "via_link": "road",
             "link_condition": "distance_via",
-            "thresh_dist": 10e6,
+            "link_thresh": 10e6,
             "bidir_link": False,
-            "thresh_dur": np.inf,
             "n_links": 1,
         }
     )
@@ -1789,9 +1788,8 @@ def test_check_access_no_rerouting_constraint_via_failed(graph_calcs):
             "target": "people",
             "via_link": "road",
             "link_condition": "distance_via",
-            "thresh_dist": 10e6,
+            "link_thresh": 10e6,
             "bidir_link": False,
-            "thresh_dur": np.inf,
             "n_links": 1,
         }
     )
@@ -2062,7 +2060,7 @@ def test_update_functional_dependencies(graph_calcs):
             "type_II": ["logical"],
             "via_link": ["none"],
             "thresh_func": [1.0],
-            "thresh_dist": [np.inf],
+            "link_thresh": [np.inf],
             "bidir_link": [False],
         }
     )
@@ -2114,8 +2112,7 @@ def test_update_enduser_dependencies_routing(graph_calcs_with_source_fail):
             "type_I": ["enduser", "enduser"],
             "via_link": ["none", "road"],
             "link_condition": ["edgecond", "distance_via"],
-            "thresh_dist": [10e6, 10e6],
-            "thresh_dur": [np.inf, np.inf],
+            "link_thresh": [10e6, 10e6],
             "bidir_link": [False, False],
             "thresh_func": [1.0, 1.0],
             "n_links": [1, 1],
@@ -2153,8 +2150,7 @@ def test_update_enduser_dependencies_propagation(graph_calcs_with_source_fail):
             "type_I": ["enduser", "enduser"],
             "via_link": ["none", "road"],
             "link_condition": ["edgecond", "distance_via"],
-            "thresh_dist": [10e6, 10e6],
-            "thresh_dur": [np.inf, np.inf],
+            "link_thresh": [10e6, 10e6],
             "bidir_link": [False, False],
             "thresh_func": [1.0, 1.0],
             "n_links": [1, 1],
@@ -2221,8 +2217,7 @@ def test_update_enduser_dependencies_keeps_links_without_via(
             "type_I": ["enduser"],
             "via_link": [None],
             "link_condition": ["distance"],
-            "thresh_dist": [10e6],
-            "thresh_dur": [np.inf],
+            "link_thresh": [10e6],
             "bidir_link": [False],
             "thresh_func": [1.0],
             "n_links": [1],
@@ -2291,8 +2286,7 @@ def test_update_enduser_dependencies_reroute_without_via(
             "type_I": ["enduser"],
             "via_link": [None],
             "link_condition": ["distance"],
-            "thresh_dist": [10e6],
-            "thresh_dur": [np.inf],
+            "link_thresh": [10e6],
             "bidir_link": [False],
             "thresh_func": [1.0],
             "n_links": [1],
@@ -2338,8 +2332,7 @@ def test_update_enduser_dependencies_unknown(graph_calcs_with_source_fail):
             "type_I": ["enduser", "enduser"],
             "via_link": ["none", "road"],
             "link_condition": ["edgecond", "distance_via"],
-            "thresh_dist": [10e6, 10e6],
-            "thresh_dur": [np.inf, np.inf],
+            "link_thresh": [10e6, 10e6],
             "bidir_link": [False, False],
             "thresh_func": [1.0, 1.0],
             "n_links": [1, 1],
@@ -2418,9 +2411,8 @@ def test_recompute_dependencies_with_rerouting(graph_calcs):
             "target": "people",
             "via_link": "road",
             "link_condition": "distance_via",
-            "thresh_dist": 10e6,
+            "link_thresh": 10e6,
             "bidir_link": False,
-            "thresh_dur": np.inf,
             "n_links": 1,
         }
     )
@@ -2460,9 +2452,8 @@ def test_recompute_dependencies_with_rerouting_fail_source(graph_calcs):
             "target": "people",
             "via_link": "road",
             "link_condition": "distance_via",
-            "thresh_dist": 10e6,
+            "link_thresh": 10e6,
             "bidir_link": False,
-            "thresh_dur": np.inf,
             "n_links": 1,
         }
     )
@@ -2506,9 +2497,8 @@ def test_recompute_dependencies_with_rerouting_fail_via(graph_calcs):
             "target": "people",
             "via_link": "road",
             "link_condition": "distance_via",
-            "thresh_dist": 10e6,
+            "link_thresh": 10e6,
             "bidir_link": False,
-            "thresh_dur": np.inf,
             "n_links": 1,
         }
     )
@@ -2540,9 +2530,8 @@ def test_validate_dependency_paths(graph_calcs):
             "target": "people",
             "via_link": "road",
             "link_condition": "distance_via",
-            "thresh_dist": 10e6,
+            "link_thresh": 10e6,
             "bidir_link": False,
-            "thresh_dur": np.inf,
             "n_links": 1,
         }
     )
@@ -2554,7 +2543,7 @@ def test_validate_dependency_paths(graph_calcs):
         via_attrs={"ci_type": row["via_link"]},
         link_attrs={"ci_type": "dependency_" + row["source"] + "_" + row["target"]},
         link_condition=row["link_condition"],
-        dist_thresh=row["thresh_dist"],
+        dist_thresh=row["link_thresh"],
         dur_thresh=np.inf,
         k=1,
         bidir_link=False,
@@ -2570,7 +2559,7 @@ def test_validate_dependency_paths(graph_calcs):
         via_attrs={"ci_type": row["via_link"], "func_tot": 1},
     )
 
-    row = pd.Series({"thresh_dist": 10e6})
+    row = pd.Series({"link_thresh": 10e6})
 
     # Validate paths
     pairs_to_keep = graph_calcs._validate_dependency_paths(edge_pairs, row, subgraph)
@@ -2590,9 +2579,8 @@ def test_validate_dependency_paths_edgefail(graph_calcs):
             "target": "people",
             "via_link": "road",
             "link_condition": "distance_via",
-            "thresh_dist": 10e6,
+            "link_thresh": 10e6,
             "bidir_link": False,
-            "thresh_dur": np.inf,
             "n_links": 1,
         }
     )
@@ -2604,7 +2592,7 @@ def test_validate_dependency_paths_edgefail(graph_calcs):
         via_attrs={"ci_type": row["via_link"]},
         link_attrs={"ci_type": "dependency_" + row["source"] + "_" + row["target"]},
         link_condition=row["link_condition"],
-        dist_thresh=row["thresh_dist"],
+        dist_thresh=row["link_thresh"],
         dur_thresh=np.inf,
         k=1,
         bidir_link=False,
@@ -2623,7 +2611,7 @@ def test_validate_dependency_paths_edgefail(graph_calcs):
         via_attrs={"ci_type": row["via_link"], "func_tot": 1},
     )
 
-    row = pd.Series({"thresh_dist": 10e6})
+    row = pd.Series({"link_thresh": 10e6})
 
     # Validate paths
     pairs_to_keep = graph_calcs._validate_dependency_paths(edge_pairs, row, subgraph)
@@ -2632,7 +2620,7 @@ def test_validate_dependency_paths_edgefail(graph_calcs):
     assert len(pairs_to_keep) == 0
 
 
-def _healthcare_people_row(thresh_dist=10e6):
+def _healthcare_people_row(link_thresh=10e6):
     """Dependency row healthcare -> people via road."""
     return pd.Series(
         {
@@ -2640,9 +2628,8 @@ def _healthcare_people_row(thresh_dist=10e6):
             "target": "people",
             "via_link": "road",
             "link_condition": "distance_via",
-            "thresh_dist": thresh_dist,
+            "link_thresh": link_thresh,
             "bidir_link": False,
-            "thresh_dur": np.inf,
             "n_links": 1,
         }
     )
@@ -2688,7 +2675,7 @@ def _validate_without_rerouting(gc, row, k=1, fail_nodes=(), fail_edges=()):
 # dependency is 4 -> 0 (path length 4 x 157.2 km). Road edge ids: 0: 0->1,
 # 1: 1->2, 2: 2->3, 3: 3->4.
 @pytest.mark.parametrize(
-    "case, fail_nodes, fail_edges, thresh_dist, exp_new, exp_all_via, exp_remaining",
+    "case, fail_nodes, fail_edges, link_thresh, exp_new, exp_all_via, exp_remaining",
     [
         # nothing fails: the dependency is kept
         ("intact", (), (), 10e6, [0], [0], [(4, 0)]),
@@ -2707,14 +2694,14 @@ def test_validate_dependencies_without_rerouting(
     case,
     fail_nodes,
     fail_edges,
-    thresh_dist,
+    link_thresh,
     exp_new,
     exp_all_via,
     exp_remaining,
 ):
     """Existing dependencies are kept only if the source works and a
-    functional path within thresh_dist remains."""
-    row = _healthcare_people_row(thresh_dist=thresh_dist)
+    functional path within link_thresh remains."""
+    row = _healthcare_people_row(link_thresh=link_thresh)
 
     ppl_new_access, ppl_access_all_via, remaining = _validate_without_rerouting(
         graph_calcs, row, fail_nodes=fail_nodes, fail_edges=fail_edges

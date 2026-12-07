@@ -37,11 +37,12 @@ from climada_petals.engine.networks.graph_calcs import (
     VIA_LINK_COL,
     N_LINKS_COL,
     THRESH_FUNC_COL,
-    THRESH_DIST_COL,
-    THRESH_DUR_COL,
+    LINK_THRESH_COL,
     REROUTE_COL,
     LINK_CONDITIONS,
     LINK_DISTANCE_VIA,
+    LINK_EDGECOND,
+    _link_thresholds,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -53,14 +54,16 @@ DEP_TABLE_REQUIRED_COLS = (
     LINK_CONDITION_COL,
     N_LINKS_COL,
     THRESH_FUNC_COL,
-    THRESH_DIST_COL,
-    THRESH_DUR_COL,
+    LINK_THRESH_COL,
     VIA_LINK_COL,
 )
 """Columns the dependency table must have (values may be empty where unused)."""
 
 LINK_CONDITIONS_WITH_VIA = (LINK_DISTANCE_VIA,)
 """Link conditions that measure the path along ``via_link``, which is then required."""
+
+LINK_CONDITIONS_WITHOUT_THRESH = (LINK_EDGECOND,)
+"""Link conditions that do not use ``link_thresh``; all others require it."""
 
 
 def _check_dep_table(dep_table):
@@ -77,7 +80,8 @@ def _check_dep_table(dep_table):
         If a required column is missing (see ``DEP_TABLE_REQUIRED_COLS``),
         ``type_I`` is not ``"functional"`` or ``"enduser"``,
         ``link_condition`` is not one of ``LINK_CONDITIONS``, a
-        ``"distance_via"`` row has no ``via_link``, ``n_links`` is not a positive
+        ``"distance_via"`` row has no ``via_link``, ``link_thresh`` is not a
+        positive number for a link condition that uses it, ``n_links`` is not a positive
         integer, the optional ``reroute`` column holds something else than
         ``True``, ``False`` or an empty value, or the same source-target pair
         appears in more than one row. The message names the rows concerned.
@@ -86,7 +90,8 @@ def _check_dep_table(dep_table):
     -----
     A warning is logged for rows with a ``via_link`` whose
     ``link_condition`` does not use it (e.g. ``"distance"``, the straight-line
-    distance, where ``"distance_via"`` may have been meant).
+    distance, where ``"distance_via"`` may have been meant), and for
+    ``"edgecond"`` rows with a ``link_thresh``.
 
     Several rows for the same source and target are not supported: they
     would share the same dependency edges and access state columns, and
@@ -94,9 +99,17 @@ def _check_dep_table(dep_table):
     """
     missing = [col for col in DEP_TABLE_REQUIRED_COLS if col not in dep_table.columns]
     if missing:
+        hint = ""
+        if LINK_THRESH_COL in missing and {"thresh_dist", "thresh_dur"} & set(
+            dep_table.columns
+        ):
+            hint = (
+                f" The columns 'thresh_dist' and 'thresh_dur' were replaced by "
+                f"'{LINK_THRESH_COL}'."
+            )
         raise ValueError(
             f"The dependency table is missing the column(s) {missing}. Add them, "
-            "with empty values (None) where a row does not use them."
+            "with empty values (None) where a row does not use them." + hint
         )
 
     def _rows(mask):
@@ -154,6 +167,25 @@ def _check_dep_table(dep_table):
                 f"Rows {_rows(bad_reroute)} of the dependency table: "
                 f"'{REROUTE_COL}' must be True, False or empty (True)."
             )
+
+    needs_thresh = ~dep_table[LINK_CONDITION_COL].isin(LINK_CONDITIONS_WITHOUT_THRESH)
+    thresh = pd.to_numeric(dep_table[LINK_THRESH_COL], errors="coerce")
+    bad_thresh = needs_thresh & ~(thresh > 0)
+    if bad_thresh.any():
+        raise ValueError(
+            f"Rows {_rows(bad_thresh)} of the dependency table: '{LINK_THRESH_COL}' "
+            "must be a positive number (meters for 'distance' and "
+            "'distance_via', minutes for 'duration')."
+        )
+    unused_thresh = ~needs_thresh & dep_table[LINK_THRESH_COL].notna()
+    if unused_thresh.any():
+        LOGGER.warning(
+            "Rows %s of the dependency table: '%s' is not used with %s and is "
+            "ignored.",
+            _rows(unused_thresh),
+            LINK_THRESH_COL,
+            list(LINK_CONDITIONS_WITHOUT_THRESH),
+        )
 
     n_links = pd.to_numeric(dep_table[N_LINKS_COL], errors="coerce")
     bad_n = ~((n_links >= 1) & (n_links % 1 == 0))
@@ -360,14 +392,15 @@ class NetworkCalcs:
 
         for i, row in self.dep_table.iterrows():
             dependency_name = _dependency_name(row["source"], row["target"])
+            dist_thresh, dur_thresh = _link_thresholds(row)
             self._graph_calc.calc_dependencies(
                 source_attrs={CI_TYPE_COL: row["source"]},
                 target_attrs={CI_TYPE_COL: row["target"]},
                 via_attrs={CI_TYPE_COL: row["via_link"]},
                 link_attrs={CI_TYPE_COL: dependency_name},
                 link_condition=row["link_condition"],
-                dist_thresh=row["thresh_dist"],
-                dur_thresh=row["thresh_dur"],
+                dist_thresh=dist_thresh,
+                dur_thresh=dur_thresh,
                 k=row["n_links"],
                 bidir_link=False,  # dependencies are directed from source to target
             )
