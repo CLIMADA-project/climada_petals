@@ -2380,6 +2380,123 @@ def test_propagate_check_fail_counts_source_once(graph_calcs, n_links):
     assert people_attr(graph_calcs.graph, "actual_supply_healthcare_people") == [0]
 
 
+def _two_method_table(reroute=False):
+    """healthcare -> people along roads ("distance_via") or in a straight line
+    ("distance"), one dependency modelled with two link conditions."""
+    return pd.DataFrame(
+        {
+            "source": ["healthcare", "healthcare"],
+            "target": ["people", "people"],
+            "type_I": ["enduser", "enduser"],
+            "via_link": ["road", None],
+            "link_condition": ["distance_via", "distance"],
+            "link_thresh": [10e6, 10e6],
+            "bidir_link": [False, False],
+            "thresh_func": [1.0, 1.0],
+            "n_links": [1, 1],
+            "reroute": [reroute, reroute],
+        }
+    )
+
+
+@pytest.mark.parametrize("rerouting", [False, True])
+def test_update_enduser_dependencies_several_link_conditions(graph_calcs, rerouting):
+    """A target has access if any of the rows of its pair gives it access: a
+    road failure cuts the road link but not the straight-line link; a failed
+    hospital cuts both."""
+    gc = graph_calcs
+    df_dependencies = _two_method_table(reroute=True)
+    gc.network.initialize_funcstates()
+    gc.network.initialize_capacity(df_dependencies)
+    gc.network.initialize_supply(df_dependencies)
+    make_enduser_dependencies(gc, df_dependencies)
+
+    def update():
+        gc.update_enduser_dependencies(
+            df_dependencies, friction_surf=None, rerouting=rerouting
+        )
+
+    def links():
+        return sorted(
+            (e.source, e.target, e["link_condition"])
+            for e in gc.graph.es.select(ci_type="dependency_healthcare_people")
+        )
+
+    update()  # base state
+    assert links() == [(4, 0, "distance"), (4, 0, "distance_via")]
+    assert people_attr(gc.graph, "access_state_healthcare_people") == [
+        "access undisrupted"
+    ]
+
+    # road edge 1->2 fails: only the road link is lost
+    gc.graph.es[1]["func_tot"] = 0
+    update()
+    assert links() == [(4, 0, "distance")]
+    assert people_attr(gc.graph, "access_state_healthcare_people") == [
+        "access undisrupted"
+    ]
+    assert people_attr(gc.graph, "actual_supply_healthcare_people") == [1]
+
+    # the hospital fails: no link left
+    gc.graph.vs[4]["func_tot"] = 0
+    update()
+    assert links() == []
+    assert people_attr(gc.graph, "access_state_healthcare_people") == [
+        "access disrupted source"
+    ]
+    assert people_attr(gc.graph, "actual_supply_healthcare_people") == [0]
+
+
+@pytest.mark.parametrize(
+    "col, value, method",
+    [
+        ("thresh_func", 0.5, "update_enduser_dependencies"),
+        ("type_I", "functional", "update_functional_dependencies"),
+    ],
+)
+def test_update_dependencies_pair_rows_must_agree(graph_calcs, col, value, method):
+    """Rows of the same pair with a different thresh_func or type_I raise,
+    also when GraphCalcs is used directly."""
+    df_dependencies = _two_method_table()
+    df_dependencies.loc[1, col] = value
+    graph_calcs.build_graph()
+
+    kwargs = {"friction_surf": None} if method == "update_enduser_dependencies" else {}
+    with pytest.raises(ValueError, match=f"different '{col}'"):
+        getattr(graph_calcs, method)(df_dependencies, **kwargs)
+
+
+def test_check_access_several_rows_untagged_links_raise(graph_calcs):
+    """With several rows per pair, untagged links cannot be assigned to a row."""
+    gc = graph_calcs
+    df_dependencies = _two_method_table()
+    gc.network.initialize_funcstates()
+    gc.network.initialize_supply(df_dependencies)
+    make_enduser_dependencies(gc, df_dependencies)
+    gc.graph.es.select(ci_type="dependency_healthcare_people")["link_condition"] = None
+
+    rows = [row for __, row in df_dependencies.iterrows()]
+    with pytest.raises(ValueError, match="have no 'link_condition'"):
+        gc._check_access(rows, friction_surf=None, rerouting=True)
+
+
+def test_check_access_single_row_untagged_links(graph_calcs, dependency_table):
+    """With a single row per pair, untagged links (e.g. from a network saved
+    before links were tagged) are attributed to that row."""
+    gc = graph_calcs
+    gc.network.initialize_funcstates()
+    gc.network.initialize_supply(dependency_table)
+    make_enduser_dependencies(gc, dependency_table)
+    gc.graph.es.select(ci_type="dependency_healthcare_people")["link_condition"] = None
+    row = dependency_table.iloc[1]  # healthcare -> people, "distance_via"
+
+    gc._check_access(row, friction_surf=None, rerouting=False)
+
+    assert people_attr(gc.graph, "access_state_healthcare_people") == [
+        "access undisrupted"
+    ]
+
+
 def test_update_enduser_dependencies_unknown(graph_calcs_with_source_fail):
     """Test updating end-user dependencies"""
     graph_calcs_with_source_fail.build_graph()

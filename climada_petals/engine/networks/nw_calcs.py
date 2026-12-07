@@ -83,8 +83,10 @@ def _check_dep_table(dep_table):
         ``"distance_via"`` row has no ``via_link``, ``link_thresh`` is not a
         positive number for a link condition that uses it, ``n_links`` is not a positive
         integer, the optional ``reroute`` column holds something else than
-        ``True``, ``False`` or an empty value, or the same source-target pair
-        appears in more than one row. The message names the rows concerned.
+        ``True``, ``False`` or an empty value, two rows have the same source,
+        target and ``link_condition``, or rows of the same source-target pair
+        differ in ``type_I`` or ``thresh_func``. The message names the rows
+        concerned.
 
     Notes
     -----
@@ -93,9 +95,15 @@ def _check_dep_table(dep_table):
     distance, where ``"distance_via"`` may have been meant), and for
     ``"edgecond"`` rows with a ``link_thresh``.
 
-    Several rows for the same source and target are not supported: they
-    would share the same dependency edges and access state columns, and
-    the last row would overwrite the others during the cascade.
+    Several rows for the same source and target model one dependency with
+    several link conditions (e.g. reachable along roads or on a friction
+    surface): a target has access if any of the rows gives it access.
+
+    - Different per row: ``link_condition`` (required), and freely
+      ``link_thresh`` (e.g. meters for ``"distance_via"``, minutes for
+      ``"duration"``), ``via_link``, ``n_links`` and ``reroute``.
+    - The same in all rows of a pair: ``type_I`` and ``thresh_func``, which
+      describe what the target needs, not how it is linked.
     """
     missing = [col for col in DEP_TABLE_REQUIRED_COLS if col not in dep_table.columns]
     if missing:
@@ -196,13 +204,29 @@ def _check_dep_table(dep_table):
         )
 
     duplicated = dep_table.duplicated(
-        subset=[DEP_SOURCE_COL, DEP_TARGET_COL], keep=False
+        subset=[DEP_SOURCE_COL, DEP_TARGET_COL, LINK_CONDITION_COL], keep=False
     )
     if duplicated.any():
         raise ValueError(
-            f"Rows {_rows(duplicated)} of the dependency table have the same source "
-            "and target. Only one row per source-target pair is supported."
+            f"Rows {_rows(duplicated)} of the dependency table have the same source, "
+            f"target and '{LINK_CONDITION_COL}'. A source-target pair can have "
+            "several rows only with different link conditions."
         )
+
+    # rows of the same pair describe one dependency: they must agree on what
+    # the target needs
+    pairs = dep_table.groupby([DEP_SOURCE_COL, DEP_TARGET_COL], sort=False)
+    for col in (TYPE_I_COL, THRESH_FUNC_COL):
+        differs = pairs[col].transform(
+            lambda values: values.nunique(dropna=False) > 1
+        ).astype(bool)
+        if differs.any():
+            raise ValueError(
+                f"Rows {_rows(differs)} of the dependency table have the same source "
+                f"and target but a different '{col}'. Rows of the same pair model "
+                "one dependency with several link conditions and must have the "
+                f"same '{col}'."
+            )
 
 
 class NetworkCalcs:

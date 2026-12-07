@@ -159,6 +159,14 @@ def _invalid_dep_table(dependency_table, case):
         table["reroute"] = [True, "yes", None]
     elif case == "n_links":
         table.loc[0, "n_links"] = 0
+    elif case in ("pair_thresh_func", "pair_type_I"):
+        # second row for healthcare -> people with another link condition
+        extra = table.iloc[[1]].assign(link_condition="distance", via_link=None)
+        if case == "pair_thresh_func":
+            extra["thresh_func"] = 0.5
+        else:
+            extra["type_I"] = "functional"
+        table = pd.concat([table, extra], ignore_index=True)
     elif case == "duplicated_pair":
         table = pd.concat([table, table.iloc[[0]]], ignore_index=True)
     return table
@@ -176,7 +184,9 @@ def _invalid_dep_table(dependency_table, case):
         ("old_thresh_columns", "were replaced by 'link_thresh'"),
         ("reroute", "'reroute' must be True, False or empty"),
         ("n_links", "'n_links' must be a positive integer"),
-        ("duplicated_pair", "same source and target"),
+        ("duplicated_pair", "same source, target and 'link_condition'"),
+        ("pair_thresh_func", "different 'thresh_func'"),
+        ("pair_type_I", "different 'type_I'"),
     ],
 )
 def test_check_dep_table_invalid(dependency_table, case, message):
@@ -218,6 +228,12 @@ def test_check_dep_table_warns_unused_link_thresh(dependency_table, caplog):
     assert "'link_thresh' is not used with ['edgecond']" in caplog.text
 
 
+def test_check_dep_table_several_link_conditions(dependency_table):
+    """A pair can have several rows with different link conditions."""
+    extra = dependency_table.iloc[[1]].assign(link_condition="distance", via_link=None)
+    _check_dep_table(pd.concat([dependency_table, extra], ignore_index=True))
+
+
 def test_check_dep_table_valid(dependency_table):
     """The fixture table is valid; edgecond rows need no via_link."""
     _check_dep_table(dependency_table)
@@ -230,7 +246,7 @@ def test_methods_check_dep_table(network_calcs, dependency_table, method):
     """The methods using the dependency table check it first."""
     network_calcs.dep_table = _invalid_dep_table(dependency_table, "duplicated_pair")
 
-    with pytest.raises(ValueError, match="same source and target"):
+    with pytest.raises(ValueError, match="same source, target and"):
         getattr(network_calcs, method)()
 
 
