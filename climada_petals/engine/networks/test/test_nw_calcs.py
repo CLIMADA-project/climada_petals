@@ -333,25 +333,35 @@ def test_add_physical_links(
     assert pairs["healthcare"] == expected_physical_links["healthcare_pairs"]
 
 
-@pytest.mark.parametrize("bidir_link", [True, None])
-def test_add_physical_links_bidir(network_calcs, physical_dependencies, bidir_link):
-    """bidir_link=True adds the links in both directions; without the column,
-    a single link per pair is added."""
+@pytest.mark.parametrize("bidir_link", [None, False])
+def test_add_physical_links_one_link_per_pair(
+    network_calcs, physical_dependencies, bidir_link
+):
+    """One link per pair is added, without a bidir_link column or with False."""
     if bidir_link is None:
-        physical_dependencies = physical_dependencies.drop(columns="bidir_link")
-        expected = {(1, 0), (4, 0)}
+        physical_dependencies = physical_dependencies.drop(
+            columns="bidir_link", errors="ignore"
+        )
     else:
         physical_dependencies["bidir_link"] = bidir_link
-        expected = {(1, 0), (0, 1), (4, 0), (0, 4)}
     n_edges = len(network_calcs.network.edges)
 
     network_calcs.add_physical_links(physical_dependencies)
 
     added_edges = network_calcs.network.edges.iloc[n_edges:]
-    assert {
-        (int(e.from_id), int(e.to_id)) for e in added_edges.itertuples()
-    } == expected
-    assert len(added_edges) == len(expected)
+    assert {(int(e.from_id), int(e.to_id)) for e in added_edges.itertuples()} == {
+        (1, 0),
+        (4, 0),
+    }
+    assert len(added_edges) == 2
+
+
+def test_add_physical_links_bidir_raises(network_calcs, physical_dependencies):
+    """Links in both directions are not supported."""
+    physical_dependencies["bidir_link"] = [False, True]
+
+    with pytest.raises(ValueError, match="'bidir_link=True' is not supported"):
+        network_calcs.add_physical_links(physical_dependencies)
 
 
 def test_setup_dependencies(network_calcs, expected_dep_pairs):

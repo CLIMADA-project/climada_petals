@@ -319,18 +319,34 @@ class NetworkCalcs:
         """Add physical links based on a physical dependency table
 
         Each target is linked to its ``n_links`` closest sources (within
-        ``thresh_dist``) with a link of type ``link``. Physical links represent
-        infrastructure without a direction (routing and connectivity ignore
-        the edge direction), so a single link per pair is created unless the
-        optional column ``bidir_link`` is ``True``.
+        ``thresh_dist``, straight-line distance in meters) with a link of type
+        ``link``. Physical links represent infrastructure without a direction
+        (routing and connectivity ignore the edge direction), so a single link
+        per pair is created.
 
         Parameters
         ----------
         physical_dependencies : pd.DataFrame
             Table with the columns ``source``, ``target``, ``link``,
-            ``thresh_dist``, ``n_links`` and optionally ``bidir_link``
-            (default ``False``).
+            ``thresh_dist`` and ``n_links``.
+
+        Raises
+        ------
+        ValueError
+            If the table has a ``bidir_link`` column with a true value: links
+            in both directions are no longer supported, as a second, reversed
+            copy of a link changes no result but is counted twice in impacts
+            and statistics.
         """
+        if "bidir_link" in physical_dependencies.columns and (
+            physical_dependencies["bidir_link"].fillna(False).astype(bool).any()
+        ):
+            raise ValueError(
+                "Physical links are created once per pair: 'bidir_link=True' is "
+                "not supported. Routing and connectivity ignore the direction of "
+                "physical links, and a reversed copy would be counted twice in "
+                "impacts and statistics. Remove the 'bidir_link' column."
+            )
 
         # create "missing physical structures" - needed for real world flows
         # syntax: each target is connected to max k sources given constraints
@@ -341,7 +357,7 @@ class NetworkCalcs:
                 target_attrs={CI_TYPE_COL: row["target"]},
                 link_attrs={CI_TYPE_COL: row["link"]},
                 dist_thresh=row["thresh_dist"],
-                bidir=bool(row.get("bidir_link", False)),
+                bidir=False,
                 k=row["n_links"],
             )
 
