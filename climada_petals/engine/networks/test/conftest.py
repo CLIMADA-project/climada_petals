@@ -36,8 +36,6 @@ connected by 4 directed edges 0->1->2->3->4.
 """
 
 import copy as cp
-import shutil
-import tempfile
 
 import geopandas as gpd
 import numpy as np
@@ -48,14 +46,6 @@ from shapely.geometry import LineString, MultiLineString, Point
 from climada_petals.engine.networks.graph_calcs import GraphCalcs
 from climada_petals.engine.networks.nw_base import Network
 from climada_petals.engine.networks.nw_calcs import NetworkCalcs
-
-
-@pytest.fixture
-def temp_dir():
-    """Create a temporary directory for file operations"""
-    temp_dir = tempfile.mkdtemp()
-    yield temp_dir
-    shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 @pytest.fixture
