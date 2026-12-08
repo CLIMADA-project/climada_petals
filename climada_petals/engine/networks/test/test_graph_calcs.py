@@ -3220,7 +3220,7 @@ def test_auto_sync_update_enduser_dependencies_routing(
     assert people["actual_supply_healthcare_people"].tolist() == [0]
 
 
-def test_auto_sync_vs_manual_sync_consistency(graph_calcs, network_with_ci_types):
+def test_auto_sync_vs_manual_sync_consistency(network_with_ci_types):
     """Test that auto_sync and manual sync produce the same results"""
     # Manual sync version
     network_manual = cp.deepcopy(network_with_ci_types)

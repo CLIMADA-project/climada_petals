@@ -19,7 +19,10 @@ with CLIMADA. If not, see <https://www.gnu.org/licenses/>.
 Shared pytest fixtures for the network module tests.
 
 Pytest discovers the fixtures in this file automatically; test modules do not
-need to import them.
+need to import them. Fixtures are created anew for each test, so a test can
+modify them freely. Derived fixtures (e.g. ``network_with_remote_node``) build
+on their base fixture's objects and modify them, so within one test, request
+only one network fixture of a chain (or copy it).
 
 Toy networks (EPSG:4326)
 ------------------------
@@ -34,8 +37,6 @@ connected by 4 directed edges 0->1->2->3->4.
 ``network_with_edge_fail``: road edge 3->4 and road node 2 dysfunctional.
 ``network_with_source_fail``: both healthcare nodes dysfunctional.
 """
-
-import copy as cp
 
 import geopandas as gpd
 import numpy as np
@@ -92,9 +93,9 @@ def edges_gdf():
 @pytest.fixture
 def network_with_ci_types(edges_gdf, nodes_gdf):
     """Chain network with ci_types: people (0), road (1-3), healthcare (4)."""
-    nodes = cp.deepcopy(nodes_gdf)
+    nodes = nodes_gdf
     nodes["ci_type"] = ["people", "road", "road", "road", "healthcare"]
-    edges = cp.deepcopy(edges_gdf)
+    edges = edges_gdf
     edges["ci_type"] = "road"
     nodes["func_tot"] = 1
     edges["func_tot"] = 1
@@ -104,7 +105,7 @@ def network_with_ci_types(edges_gdf, nodes_gdf):
 @pytest.fixture
 def network_with_remote_node_missing_edge(network_with_ci_types):
     """Chain network plus an unconnected, remote healthcare node 5 at (4, 50)."""
-    network = cp.deepcopy(network_with_ci_types)
+    network = network_with_ci_types
     # add far away hospital node
     new_node = gpd.GeoDataFrame(
         {
@@ -123,7 +124,7 @@ def network_with_remote_node_missing_edge(network_with_ci_types):
 @pytest.fixture
 def network_with_remote_node(network_with_remote_node_missing_edge):
     """Chain network plus a remote healthcare node 5 connected by road edge 2->5."""
-    network = cp.deepcopy(network_with_remote_node_missing_edge)
+    network = network_with_remote_node_missing_edge
     # add edge from last road node to far away hospital node
     new_edge = gpd.GeoDataFrame(
         {
@@ -146,7 +147,7 @@ def network_with_remote_node(network_with_remote_node_missing_edge):
 @pytest.fixture
 def network_with_edge_fail(network_with_remote_node):
     """Remote-node network with road edge 3->4 and road node 2 dysfunctional."""
-    network = cp.deepcopy(network_with_remote_node)
+    network = network_with_remote_node
     network.edges.loc[3, "func_tot"] = 0  # road edge 3->4
     network.nodes.loc[2, "func_tot"] = 0  # road node 2
     return network
@@ -155,7 +156,7 @@ def network_with_edge_fail(network_with_remote_node):
 @pytest.fixture
 def network_with_source_fail(network_with_remote_node):
     """Remote-node network with both healthcare nodes (4 and 5) dysfunctional."""
-    network = cp.deepcopy(network_with_remote_node)
+    network = network_with_remote_node
     network.nodes.loc[network.nodes["ci_type"] == "healthcare", "func_tot"] = 0
     return network
 
@@ -322,9 +323,9 @@ def network_projected_disconnected(edges_projected_gdf, nodes_projected_gdf):
     Nodes 0-2 form a connected cluster; node 3 is isolated.
     Closest gap: node 2 → node 3 = 800 m.
     """
-    nodes = cp.deepcopy(nodes_projected_gdf)
+    nodes = nodes_projected_gdf
     nodes["ci_type"] = ["people", "road", "road", "healthcare"]
-    edges = cp.deepcopy(edges_projected_gdf)
+    edges = edges_projected_gdf
     edges["ci_type"] = "road"
     nodes["func_tot"] = 1
     edges["func_tot"] = 1
