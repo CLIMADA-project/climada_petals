@@ -122,6 +122,33 @@ class Network:
 
     Notes
     -----
+    Input data requirements:
+
+    The graph calculations (``NetworkCalcs``,
+    ``GraphCalcs``) expect:
+
+    - nodes and edges: a ``geometry`` and a CRS, and a ``ci_type`` on every
+      component (used for all selections, see below);
+    - nodes: Point geometries, and ``id`` equal to the row position
+      (0 to n-1);
+    - edges: LineString geometries, ``from_id`` and ``to_id`` holding the
+      ``id`` of the end nodes (so every edge end is a node), and
+      ``distance``, the length in metres, used as routing weight.
+
+    ``__init__`` only checks the CRS and adds ``id`` columns where they are
+    missing: raw line data without topology can be loaded, but must be
+    preprocessed before any graph calculation. For line data,
+    ``nw_preps.simplified_network`` builds the nodes, ids, topology and
+    distances from raw lines (MultiLineStrings included); simplify each
+    infrastructure type separately and combine them with ``from_networks``,
+    which renumbers the ids. For edges that already have a topology,
+    ``nw_preps.reset_ids`` and ``nw_preps.add_distances`` set the ids and
+    distances. Point data (e.g. facilities, population) need no
+    preprocessing beyond Point geometries and ``ci_type``; represent
+    polygons by a point, e.g. ``geometry.representative_point()``. For
+    end users, the population used in the statistics and plots is read from
+    the column ``counts`` by default (``nw_utils.POP_COL``).
+
     The following column names are reserved and should not be used for own
     data:
 
