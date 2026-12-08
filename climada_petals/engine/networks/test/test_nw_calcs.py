@@ -38,6 +38,7 @@ import pandas as pd
 import pytest
 
 from climada_petals.engine.networks.graph_calcs import GraphCalcs
+from climada_petals.engine.networks.nw_base import Network
 from climada_petals.engine.networks.nw_calcs import NetworkCalcs, _check_dep_table
 
 
@@ -104,16 +105,20 @@ def test_graph_property(network_calcs):
     assert graph.ecount() == len(network_calcs.network.edges)
 
 
-def test_network_setter_updates_graph_calc(network_calcs, network_with_remote_node):
+def test_network_setter_updates_graph_calc(network_calcs):
     """The network is stored once, by the internal GraphCalcs; setting a new
     network resets the cached graph, which is then built from the new one."""
-    _ = network_calcs.graph  # build the graph of the old network
-    network_calcs.network = network_with_remote_node
+    assert network_calcs.graph.vcount() == 5  # build the graph of the old network
+    # a different network: the first 3 nodes only, no edges
+    new_network = Network(nodes=network_calcs.network.nodes.iloc[:3])
 
-    assert network_calcs._graph_calc.network is network_with_remote_node
-    assert network_calcs.network is network_with_remote_node
+    network_calcs.network = new_network
+
+    assert network_calcs._graph_calc.network is new_network
+    assert network_calcs.network is new_network
     assert network_calcs._graph_calc._graph is None
-    assert network_calcs.graph.vcount() == len(network_with_remote_node.nodes)
+    assert network_calcs.graph.vcount() == 3
+    assert network_calcs.graph.ecount() == 0
 
 
 @pytest.mark.parametrize("method", ["initialize_base_state", "setup_dependencies"])

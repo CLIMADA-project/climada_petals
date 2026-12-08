@@ -39,10 +39,9 @@ from climada_petals.engine.networks.nw_impacts import (
     exposure_from_nodes,
     gdf_from_network,
 )
+from climada_petals.engine.networks.nw_base import Network
 from climada_petals.engine.networks.nw_calcs import NetworkCalcs
 from climada_petals.engine.networks.nw_utils import ADDED_COL
-
-
 
 # ========================================================================
 # Fixtures
@@ -102,9 +101,7 @@ def _make_impf(fun_id, intensity=(0, 20, 40, 60), mdd=(0, 0, 0.5, 1)):
     )
 
 
-def _run_disrupt(
-    network, exp_list, impfs, thresholds, hazard, edge_rule="max_ratio"
-):
+def _run_disrupt(network, exp_list, impfs, thresholds, hazard, edge_rule="max_ratio"):
     """Build a NetworkImpactCalc and run ``disrupt_network``."""
     nic = NetworkImpactCalc(
         impf_set=ImpactFuncSet(impfs),
@@ -735,9 +732,7 @@ def test_disrupt_network_subsets_of_one_ci_type(funcstate_network):
         funcstate_network, "road", res=10_000, mask=~main, tag="road_track"
     )
     # step functions: main roads damaged from intensity 45, tracks from 25
-    impf_main = _make_impf(
-        "road_main", intensity=(0, 44.9, 45, 100), mdd=(0, 0, 1, 1)
-    )
+    impf_main = _make_impf("road_main", intensity=(0, 44.9, 45, 100), mdd=(0, 0, 1, 1))
     impf_track = _make_impf(
         "road_track", intensity=(0, 24.9, 25, 100), mdd=(0, 0, 1, 1)
     )
@@ -782,9 +777,7 @@ def test_disrupt_network_step_impact_function(
     """With ImpactFunc.from_step_impf, a component fails from the step
     intensity on (included), whatever the threshold between 0 and 1."""
     exp = exposure_from_nodes(funcstate_network, "healthcare", value=1)
-    impf = ImpactFunc.from_step_impf(
-        (0, 50, 100), haz_type="TC", impf_id="healthcare"
-    )
+    impf = ImpactFunc.from_step_impf((0, 50, 100), haz_type="TC", impf_id="healthcare")
 
     network_disr, _ = _run_disrupt(
         funcstate_network,
@@ -977,16 +970,19 @@ def test_disrupt_network_same_label_in_nodes_and_edges(funcstate_network):
 
 
 def test_disrupt_network_exposure_not_from_network_raises(
-    funcstate_network, network_with_remote_node_missing_edge
+    network_with_remote_node_missing_edge,
 ):
     """An exposure with points that are not rows of the network raises."""
     other = network_with_remote_node_missing_edge  # healthcare nodes 4 and 5
     other.initialize_funcstates()
     exp = exposure_from_nodes(other, "healthcare", value=1)
+    # network of the calculation: the same network without the remote node 5
+    # (a separate fixture would share its nodes with ``other``, see conftest)
+    network = Network(edges=other.edges, nodes=other.nodes.iloc[:5])
 
     with pytest.raises(ValueError, match="not in the network"):
         _run_disrupt(
-            funcstate_network,
+            network,
             [exp],
             [_make_impf("healthcare")],
             {"healthcare": 0.3},
