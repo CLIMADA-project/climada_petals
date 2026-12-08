@@ -419,12 +419,12 @@ def test_from_graphs_with_added_vertex_and_edge(network_with_ci_types):
 # ========================================================================
 
 
-def test_save_and_load_network_zip(edges_gdf, nodes_gdf, temp_dir):
+def test_save_and_load_network_zip(edges_gdf, nodes_gdf, tmp_path):
     """A saved network is loaded back identically."""
     network = Network(edges=edges_gdf, nodes=nodes_gdf)
 
-    zip_path = network.save_network_zip(temp_dir, "test_network")
-    loaded = Network.load_network_zip(temp_dir, "test_network")
+    zip_path = network.save_network_zip(tmp_path, "test_network")
+    loaded = Network.load_network_zip(tmp_path, "test_network")
 
     assert zip_path.exists()
     assert loaded.crs.to_string() == "EPSG:4326"
@@ -436,31 +436,31 @@ def test_save_and_load_network_zip(edges_gdf, nodes_gdf, temp_dir):
     )
 
 
-def test_save_and_load_nodes_only_network(nodes_gdf, temp_dir):
+def test_save_and_load_nodes_only_network(nodes_gdf, tmp_path):
     """A network without edges is saved and loaded with empty edges."""
     network = Network(nodes=nodes_gdf)
 
-    network.save_network_zip(temp_dir, "nodes_only")
-    loaded = Network.load_network_zip(temp_dir, "nodes_only")
+    network.save_network_zip(tmp_path, "nodes_only")
+    loaded = Network.load_network_zip(tmp_path, "nodes_only")
 
     assert len(loaded.nodes) == 5
     assert loaded.edges.empty
 
 
-def test_save_and_load_empty_network(temp_dir):
+def test_save_and_load_empty_network(tmp_path):
     """An empty network can be saved and loaded."""
-    zip_path = Network().save_network_zip(temp_dir, "empty_network")
-    loaded = Network.load_network_zip(temp_dir, "empty_network")
+    zip_path = Network().save_network_zip(tmp_path, "empty_network")
+    loaded = Network.load_network_zip(tmp_path, "empty_network")
 
     assert zip_path.exists()
     assert loaded.nodes.empty
     assert loaded.edges.empty
 
 
-def test_load_network_zip_nonexistent(temp_dir):
-    """Loading a missing archive returns an empty network."""
+def test_load_network_zip_nonexistent(tmp_path):
+    """Loading a missing archive raises a FileNotFoundError."""
     with pytest.raises(FileNotFoundError):
-        Network.load_network_zip(temp_dir, "nonexistent")
+        Network.load_network_zip(tmp_path, "nonexistent")
 
 
 # ========================================================================
