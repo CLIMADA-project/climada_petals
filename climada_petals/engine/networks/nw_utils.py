@@ -761,10 +761,12 @@ def set_travel_distance_threshs(
 ):
     """Set road travel distance thresholds based on country-specific speeds.
 
-    Sets the distance threshold (in metres) of the dependencies from
-    ``sources`` to ``target`` to the distance travelled in ``hrs_max`` hours
-    at the average road speed of the country: ``speed (km/h) x 1000 x
-    hrs_max``. Other rows are unchanged.
+    Sets the link threshold ``link_thresh`` (in metres) of the
+    distance-based dependencies (``link_condition`` ``"distance_via"`` or
+    ``"distance"``) from ``sources`` to ``target`` to the distance travelled in
+    ``hrs_max`` hours at the average road speed of the country:
+    ``speed (km/h) x 1000 x hrs_max``. Other rows, including ``"duration"``
+    rows (whose threshold is in minutes), are unchanged.
 
     Data taken from *Road Quality and Mean Speed Score*,
     Author/Editor: Marian Moszoro; Mauricio Soto,
@@ -773,8 +775,8 @@ def set_travel_distance_threshs(
     Parameters
     ----------
     df_dependencies : pd.DataFrame
-        Dependencies DataFrame with 'source', 'target', and 'thresh_dist'
-        columns.
+        Dependencies DataFrame with 'source', 'target', 'link_condition' and
+        'link_thresh' columns.
     iso3 : str
         ISO 3166-1 alpha-3 country code. Countries without a speed in
         ``DICT_SPEEDS`` get the speed of "other".
@@ -790,8 +792,9 @@ def set_travel_distance_threshs(
     Returns
     -------
     pd.DataFrame
-        Copy of the dependencies DataFrame with 'thresh_dist' set for the
-        rows with a source in ``sources`` and target ``target``.
+        Copy of the dependencies DataFrame with 'link_thresh' set for the
+        distance-based rows with a source in ``sources`` and target
+        ``target``.
     """
     speed_kmh = DICT_SPEEDS.get(iso3, DICT_SPEEDS["other"])
     thresh_dist = int(speed_kmh * 1000 * hrs_max)
@@ -799,8 +802,10 @@ def set_travel_distance_threshs(
     if isinstance(sources, str):
         sources = [sources]
     df_dependencies = df_dependencies.copy()
-    rows = df_dependencies["source"].isin(sources) & (
-        df_dependencies["target"] == target
+    rows = (
+        df_dependencies["source"].isin(sources)
+        & (df_dependencies["target"] == target)
+        & df_dependencies["link_condition"].isin(["distance_via", "distance"])
     )
-    df_dependencies.loc[rows, "thresh_dist"] = thresh_dist
+    df_dependencies.loc[rows, "link_thresh"] = thresh_dist
     return df_dependencies

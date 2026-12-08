@@ -149,6 +149,65 @@ def test_infra_plot_does_not_modify_kwargs(impact_network):
     assert cbar_kwargs == {"shrink": 0.3, "orientation": "vertical"}
 
 
+def _mark_added_road(network):
+    """Mark road edge 1 as added by the module (e.g. a cluster link)."""
+    network.edges[nwu.ADDED_COL] = [False, True, True]
+    return network
+
+
+def test_infra_plot_added_edges_lighter(impact_network):
+    """Added edges are drawn separately, in a lighter colour, with their own label."""
+    network = _mark_added_road(impact_network)
+    color = "tab:blue"
+
+    _, axes = network.plot_infra(
+        ci_types=["road"],
+        mask_func_ci=False,
+        road_mask=False,
+        ci_kwargs={"colors": [color]},
+    )
+
+    labels = axes.get_legend_handles_labels()[1]
+    assert labels == ["road", "road (added by module)"]
+    input_lines, added_lines = axes.collections
+    assert len(input_lines.get_paths()) == 1
+    assert len(added_lines.get_paths()) == 1
+    assert tuple(added_lines.get_color()[0][:3]) == pytest.approx(
+        nwp._lighten(color)
+    )
+    assert added_lines.get_zorder() < input_lines.get_zorder()
+
+
+def test_infra_plot_road_mask_hides_added_roads(impact_network):
+    network = _mark_added_road(impact_network)
+
+    _, axes = network.plot_infra(ci_types=["road"], mask_func_ci=False)
+
+    assert axes.get_legend_handles_labels()[1] == ["road"]
+    assert len(axes.collections) == 1
+
+
+def test_infra_plot_added_edges_status_and_kwargs(impact_network):
+    """With plot_col, the status colormap is lightened; added_kwargs override the style."""
+    network = _mark_added_road(impact_network)
+
+    _, axes = network.plot_infra(
+        ci_types=["road"],
+        plot_col="func_tot",
+        mask_func_ci=False,
+        road_mask=False,
+        added_kwargs={"linestyle": "dotted"},
+    )
+
+    _, added_lines = axes.collections
+    assert added_lines.get_linestyle() != axes.collections[0].get_linestyle()
+
+
+def test_lighten():
+    assert nwp._lighten("black", amount=0.5) == pytest.approx((0.5, 0.5, 0.5))
+    assert nwp._lighten("red", amount=0) == pytest.approx((1, 0, 0))
+
+
 def test_enduser_plot_style_override(impact_network):
     """Keyword arguments override the default style (no duplicate keyword)."""
     fig, axes = impact_network.plot_enduser(color="red", alpha=1, s=20)

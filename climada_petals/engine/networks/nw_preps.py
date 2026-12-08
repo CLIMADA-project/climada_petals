@@ -18,6 +18,14 @@ with CLIMADA. If not, see <https://www.gnu.org/licenses/>.
 
 Clean GeoDataFrames with network data and convert them to a nodes & edges
 structure compatible with igraph graph calculations.
+
+The requirements for the input data of the graph calculations are listed in
+the notes of :class:`~climada_petals.engine.networks.nw_base.Network`. For
+line data (e.g. roads, power lines), :func:`simplified_network` produces all
+of them from raw lines: nodes at the edge ends, ``id`` / ``from_id`` /
+``to_id`` and ``distance`` in metres. Point data need no preprocessing in
+this module. :func:`split_long_edges` and ``NetworkCalcs.merge_clusters``
+are optional steps.
 """
 
 import pandas as pd
