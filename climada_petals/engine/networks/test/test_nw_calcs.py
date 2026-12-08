@@ -105,10 +105,15 @@ def test_graph_property(network_calcs):
 
 
 def test_network_setter_updates_graph_calc(network_calcs, network_with_remote_node):
-    """Setting a new network keeps the internal GraphCalcs in sync."""
+    """The network is stored once, by the internal GraphCalcs; setting a new
+    network resets the cached graph, which is then built from the new one."""
+    _ = network_calcs.graph  # build the graph of the old network
     network_calcs.network = network_with_remote_node
 
     assert network_calcs._graph_calc.network is network_with_remote_node
+    assert network_calcs.network is network_with_remote_node
+    assert network_calcs._graph_calc._graph is None
+    assert network_calcs.graph.vcount() == len(network_with_remote_node.nodes)
 
 
 @pytest.mark.parametrize("method", ["initialize_base_state", "setup_dependencies"])

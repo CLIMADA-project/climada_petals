@@ -254,20 +254,19 @@ class NetworkCalcs:
         friction_surf : object, optional
             Friction surface used for duration-based linking. Default is ``None``.
         """
-        self._network = network
         self.dep_table = dep_table
         self._graph_calc = GraphCalcs(network=network, friction_surf=friction_surf)
 
     @property
     def network(self):
-        """Access the current network"""
-        return self._network
+        """Current network (stored by the internal ``GraphCalcs``)"""
+        return self._graph_calc.network
 
     @network.setter
     def network(self, new_network):
-        """Keep graph_calc in sync whenever network is updated"""
-        self._network = new_network
+        """Replace the network; the cached graph is rebuilt on next access"""
         self._graph_calc.network = new_network
+        self._graph_calc.reset_graph()
 
     @property
     def graph(self):
@@ -309,7 +308,6 @@ class NetworkCalcs:
             )
             iter_count += 1
             self.network = Network.from_graphs(self.graph, crs=self.network.crs)
-            self._graph_calc.reset_graph()
             n_clusters = len(
                 self.graph.connected_components(mode=graph_connectivity_mode)
             )
@@ -361,11 +359,8 @@ class NetworkCalcs:
                 k=row["n_links"],
             )
 
-        ##update network
+        # update network (the cached graph is reset by the network setter)
         self.network = Network.from_graphs(self.graph, crs=self.network.crs)
-
-        # Invalidate cached graph
-        self._graph_calc.reset_graph()
 
     def initialize_base_state(self):
         """Initialize functional, capacity, and supply base state
@@ -447,10 +442,8 @@ class NetworkCalcs:
                 bidir_link=False,  # dependencies are directed from source to target
             )
 
-        # update network
+        # update network (the cached graph is reset by the network setter)
         self.network = Network.from_graphs(self.graph, crs=self.network.crs)
-        # Invalidate cached graph
-        self._graph_calc.reset_graph()
 
     def cascade(
         self,
@@ -546,7 +539,5 @@ class NetworkCalcs:
             recheck_paths=recheck_paths,
         )
 
-        # update network
+        # update network (the cached graph is reset by the network setter)
         self.network = Network.from_graphs(self.graph, crs=self.network.crs)
-        # Invalidate cached graph
-        self._graph_calc.reset_graph()
