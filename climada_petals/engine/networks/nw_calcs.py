@@ -18,11 +18,218 @@ with CLIMADA. If not, see <https://www.gnu.org/licenses/>.
 
 import logging
 
-from climada_petals.engine.networks.nw_base import Network
-from climada_petals.engine.networks.graph_calcs import GraphCalcs, _target_attrs
+import numpy as np
+import pandas as pd
+
+from climada_petals.engine.networks.nw_base import (
+    Network,
+    CI_TYPE_COL,
+    DEP_SOURCE_COL,
+    DEP_TARGET_COL,
+    TYPE_I_COL,
+    ENDUSER_TYPE,
+)
+from climada_petals.engine.networks.graph_calcs import (
+    GraphCalcs,
+    FUNCTIONAL_TYPE,
+    LINK_CONDITION_COL,
+    VIA_LINK_COL,
+    N_LINKS_COL,
+    THRESH_FUNC_COL,
+    LINK_THRESH_COL,
+    REROUTE_COL,
+    LINK_CONDITIONS,
+    LINK_DISTANCE_VIA,
+    LINK_EDGECOND,
+    _link_thresholds,
+    _target_attrs,
+)
 from climada_petals.engine.networks.nw_utils import _dependency_name
 
 LOGGER = logging.getLogger(__name__)
+
+DEP_TABLE_REQUIRED_COLS = (
+    DEP_SOURCE_COL,
+    DEP_TARGET_COL,
+    TYPE_I_COL,
+    LINK_CONDITION_COL,
+    N_LINKS_COL,
+    THRESH_FUNC_COL,
+    LINK_THRESH_COL,
+    VIA_LINK_COL,
+)
+"""Columns the dependency table must have (values may be empty where unused)."""
+
+LINK_CONDITIONS_WITH_VIA = (LINK_DISTANCE_VIA,)
+"""Link conditions that measure the path along ``via_link``, which is then required."""
+
+LINK_CONDITIONS_WITHOUT_THRESH = (LINK_EDGECOND,)
+"""Link conditions that do not use ``link_thresh``; all others require it."""
+
+
+def _check_dep_table(dep_table):
+    """Check that a dependency table can be used by ``NetworkCalcs``
+
+    Parameters
+    ----------
+    dep_table : pd.DataFrame
+        Dependency table, one row per source-target dependency.
+
+    Raises
+    ------
+    ValueError
+        If a required column is missing (see ``DEP_TABLE_REQUIRED_COLS``),
+        ``type_I`` is not ``"functional"`` or ``"enduser"``,
+        ``link_condition`` is not one of ``LINK_CONDITIONS``, a
+        ``"distance_via"`` row has no ``via_link``, ``link_thresh`` is not a
+        positive number for a link condition that uses it, ``n_links`` is not a positive
+        integer, the optional ``reroute`` column holds something else than
+        ``True``, ``False`` or an empty value, two rows have the same source,
+        target and ``link_condition``, or rows of the same source-target pair
+        differ in ``type_I`` or ``thresh_func``. The message names the rows
+        concerned.
+
+    Notes
+    -----
+    A warning is logged for rows with a ``via_link`` whose
+    ``link_condition`` does not use it (e.g. ``"distance"``, the straight-line
+    distance, where ``"distance_via"`` may have been meant), and for
+    ``"edgecond"`` rows with a ``link_thresh``.
+
+    Several rows for the same source and target model one dependency with
+    several link conditions (e.g. reachable along roads or on a friction
+    surface): a target has access if any of the rows gives it access.
+
+    - Different per row: ``link_condition`` (required), and freely
+      ``link_thresh`` (e.g. meters for ``"distance_via"``, minutes for
+      ``"duration"``), ``via_link``, ``n_links`` and ``reroute``.
+    - The same in all rows of a pair: ``type_I`` and ``thresh_func``, which
+      describe what the target needs, not how it is linked.
+    """
+    missing = [col for col in DEP_TABLE_REQUIRED_COLS if col not in dep_table.columns]
+    if missing:
+        hint = ""
+        if LINK_THRESH_COL in missing and {"thresh_dist", "thresh_dur"} & set(
+            dep_table.columns
+        ):
+            hint = (
+                f" The columns 'thresh_dist' and 'thresh_dur' were replaced by "
+                f"'{LINK_THRESH_COL}'."
+            )
+        raise ValueError(
+            f"The dependency table is missing the column(s) {missing}. Add them, "
+            "with empty values (None) where a row does not use them." + hint
+        )
+
+    def _rows(mask):
+        return ", ".join(
+            f"{idx} ({row[DEP_SOURCE_COL]} -> {row[DEP_TARGET_COL]})"
+            for idx, row in dep_table[mask].iterrows()
+        )
+
+    bad_type = ~dep_table[TYPE_I_COL].isin([FUNCTIONAL_TYPE, ENDUSER_TYPE])
+    if bad_type.any():
+        raise ValueError(
+            f"Rows {_rows(bad_type)} of the dependency table: '{TYPE_I_COL}' must "
+            f"be '{FUNCTIONAL_TYPE}' or '{ENDUSER_TYPE}'."
+        )
+
+    bad_cond = ~dep_table[LINK_CONDITION_COL].isin(LINK_CONDITIONS)
+    if bad_cond.any():
+        raise ValueError(
+            f"Rows {_rows(bad_cond)} of the dependency table: '{LINK_CONDITION_COL}' "
+            f"must be one of {list(LINK_CONDITIONS)}."
+        )
+
+    no_via = (
+        dep_table[LINK_CONDITION_COL].isin(LINK_CONDITIONS_WITH_VIA)
+        & dep_table[VIA_LINK_COL].isna()
+    )
+    if no_via.any():
+        raise ValueError(
+            f"Rows {_rows(no_via)} of the dependency table: '{VIA_LINK_COL}' is "
+            f"required for the link condition(s) {list(LINK_CONDITIONS_WITH_VIA)}; "
+            "without it, no links would be created."
+        )
+
+    unused_via = (
+        ~dep_table[LINK_CONDITION_COL].isin(LINK_CONDITIONS_WITH_VIA)
+        & dep_table[VIA_LINK_COL].notna()
+    )
+    if unused_via.any():
+        LOGGER.warning(
+            "Rows %s of the dependency table: '%s' is only used with %s and is "
+            "ignored here. Use '%s' to measure the distance along the via "
+            "network and check the path again after a disruption.",
+            _rows(unused_via),
+            VIA_LINK_COL,
+            list(LINK_CONDITIONS_WITH_VIA),
+            LINK_DISTANCE_VIA,
+        )
+
+    if REROUTE_COL in dep_table.columns:
+        bad_reroute = ~dep_table[REROUTE_COL].map(
+            lambda value: pd.isna(value) or isinstance(value, (bool, np.bool_))
+        )
+        if bad_reroute.any():
+            raise ValueError(
+                f"Rows {_rows(bad_reroute)} of the dependency table: "
+                f"'{REROUTE_COL}' must be True, False or empty (True)."
+            )
+
+    needs_thresh = ~dep_table[LINK_CONDITION_COL].isin(LINK_CONDITIONS_WITHOUT_THRESH)
+    thresh = pd.to_numeric(dep_table[LINK_THRESH_COL], errors="coerce")
+    bad_thresh = needs_thresh & ~(thresh > 0)
+    if bad_thresh.any():
+        raise ValueError(
+            f"Rows {_rows(bad_thresh)} of the dependency table: '{LINK_THRESH_COL}' "
+            "must be a positive number (meters for 'distance' and "
+            "'distance_via', minutes for 'duration')."
+        )
+    unused_thresh = ~needs_thresh & dep_table[LINK_THRESH_COL].notna()
+    if unused_thresh.any():
+        LOGGER.warning(
+            "Rows %s of the dependency table: '%s' is not used with %s and is "
+            "ignored.",
+            _rows(unused_thresh),
+            LINK_THRESH_COL,
+            list(LINK_CONDITIONS_WITHOUT_THRESH),
+        )
+
+    n_links = pd.to_numeric(dep_table[N_LINKS_COL], errors="coerce")
+    bad_n = ~((n_links >= 1) & (n_links % 1 == 0))
+    if bad_n.any():
+        raise ValueError(
+            f"Rows {_rows(bad_n)} of the dependency table: '{N_LINKS_COL}' must "
+            "be a positive integer."
+        )
+
+    duplicated = dep_table.duplicated(
+        subset=[DEP_SOURCE_COL, DEP_TARGET_COL, LINK_CONDITION_COL], keep=False
+    )
+    if duplicated.any():
+        raise ValueError(
+            f"Rows {_rows(duplicated)} of the dependency table have the same source, "
+            f"target and '{LINK_CONDITION_COL}'. A source-target pair can have "
+            "several rows only with different link conditions."
+        )
+
+    # rows of the same pair describe one dependency: they must agree on what
+    # the target needs
+    pairs = dep_table.groupby([DEP_SOURCE_COL, DEP_TARGET_COL], sort=False)
+    for col in (TYPE_I_COL, THRESH_FUNC_COL):
+        differs = (
+            pairs[col]
+            .transform(lambda values: values.nunique(dropna=False) > 1)
+            .astype(bool)
+        )
+        if differs.any():
+            raise ValueError(
+                f"Rows {_rows(differs)} of the dependency table have the same source "
+                f"and target but a different '{col}'. Rows of the same pair model "
+                "one dependency with several link conditions and must have the "
+                f"same '{col}'."
+            )
 
 
 class NetworkCalcs:
@@ -48,20 +255,19 @@ class NetworkCalcs:
         friction_surf : object, optional
             Friction surface used for duration-based linking. Default is ``None``.
         """
-        self._network = network
         self.dep_table = dep_table
         self._graph_calc = GraphCalcs(network=network, friction_surf=friction_surf)
 
     @property
     def network(self):
-        """Access the current network"""
-        return self._network
+        """Current network (stored by the internal ``GraphCalcs``)"""
+        return self._graph_calc.network
 
     @network.setter
     def network(self, new_network):
-        """Keep graph_calc in sync whenever network is updated"""
-        self._network = new_network
+        """Replace the network; the cached graph is rebuilt on next access"""
         self._graph_calc.network = new_network
+        self._graph_calc.reset_graph()
 
     @property
     def graph(self):
@@ -99,11 +305,10 @@ class NetworkCalcs:
             self._graph_calc.link_clusters(
                 dist_thresh=dist_thresh,
                 graph_connectivity_mode=graph_connectivity_mode,
-                link_attrs={"ci_type": ci_type},
+                link_attrs={CI_TYPE_COL: ci_type},
             )
             iter_count += 1
             self.network = Network.from_graphs(self.graph, crs=self.network.crs)
-            self._graph_calc.full_reset()
             n_clusters = len(
                 self.graph.connected_components(mode=graph_connectivity_mode)
             )
@@ -113,37 +318,50 @@ class NetworkCalcs:
         """Add physical links based on a physical dependency table
 
         Each target is linked to its ``n_links`` closest sources (within
-        ``thresh_dist``) with a link of type ``link``. Physical links represent
-        infrastructure without a direction (routing and connectivity ignore
-        the edge direction), so a single link per pair is created unless the
-        optional column ``bidir_link`` is ``True``.
+        ``thresh_dist``, straight-line distance in meters) with a link of type
+        ``link``. Physical links represent infrastructure without a direction
+        (routing and connectivity ignore the edge direction), so a single link
+        per pair is created.
 
         Parameters
         ----------
         physical_dependencies : pd.DataFrame
             Table with the columns ``source``, ``target``, ``link``,
-            ``thresh_dist``, ``n_links`` and optionally ``bidir_link``
-            (default ``False``).
+            ``thresh_dist`` and ``n_links``.
+
+        Raises
+        ------
+        ValueError
+            If the table has a ``bidir_link`` column with a true value: links
+            in both directions are no longer supported, as a second, reversed
+            copy of a link changes no result but is counted twice in impacts
+            and statistics.
         """
+        if "bidir_link" in physical_dependencies.columns and (
+            physical_dependencies["bidir_link"].fillna(False).astype(bool).any()
+        ):
+            raise ValueError(
+                "Physical links are created once per pair: 'bidir_link=True' is "
+                "not supported. Routing and connectivity ignore the direction of "
+                "physical links, and a reversed copy would be counted twice in "
+                "impacts and statistics. Remove the 'bidir_link' column."
+            )
 
         # create "missing physical structures" - needed for real world flows
         # syntax: each target is connected to max k sources given constraints
 
         for i, row in physical_dependencies.iterrows():
             self._graph_calc.link_vertices_closest_k(
-                source_attrs={"ci_type": row["source"]},
-                target_attrs={"ci_type": row["target"]},
-                link_attrs={"ci_type": row["link"]},
+                source_attrs={CI_TYPE_COL: row["source"]},
+                target_attrs={CI_TYPE_COL: row["target"]},
+                link_attrs={CI_TYPE_COL: row["link"]},
                 dist_thresh=row["thresh_dist"],
-                bidir=bool(row.get("bidir_link", False)),
+                bidir=False,
                 k=row["n_links"],
             )
 
-        ##update network
+        # update network (the cached graph is reset by the network setter)
         self.network = Network.from_graphs(self.graph, crs=self.network.crs)
-
-        # Invalidate cached graph
-        self._graph_calc.full_reset()
 
     def initialize_base_state(self):
         """Initialize functional, capacity, and supply base state
@@ -155,7 +373,8 @@ class NetworkCalcs:
         Raises
         ------
         ValueError
-            If no dependency table was provided.
+            If no dependency table was provided, or it is not valid (see
+            ``_check_dep_table``).
 
         Notes
         -----
@@ -177,6 +396,7 @@ class NetworkCalcs:
             raise ValueError(
                 "Cannot initialize base state without a dependency table. Please provide a dependency table at initialization."
             )
+        _check_dep_table(self.dep_table)
         self.network.initialize_funcstates()
         self.network.initialize_capacity(self.dep_table)
         self.network.initialize_supply(self.dep_table)
@@ -187,7 +407,7 @@ class NetworkCalcs:
         For each row of the dependency table, targets are linked to their sources
         with edges of type ``dependency_{source}_{target}``, directed from source
         to target, following the row's ``link_condition`` (``"distance"``,
-        ``"duration"``, ``"edgecond"`` or ``"closest"``), thresholds and
+        ``"distance_via"``, ``"duration"`` or ``"edgecond"``), thresholds and
         ``n_links``. The optional column ``target_filter`` names a boolean node
         column: only the targets where it is ``True`` are linked (e.g.
         ``"electrified"`` for the power supply of people). The network is
@@ -196,8 +416,8 @@ class NetworkCalcs:
         Raises
         ------
         ValueError
-            If no dependency table was provided, or if a ``target_filter`` is
-            not a node column.
+            If no dependency table was provided, it is not valid (see
+            ``_check_dep_table``), or a ``target_filter`` is not a node column.
 
         See Also
         --------
@@ -208,6 +428,7 @@ class NetworkCalcs:
             raise ValueError(
                 "Cannot setup dependencies without a dependency table. Please provide a dependency table at initialization."
             )
+        _check_dep_table(self.dep_table)
 
         for _, row in self.dep_table.iterrows():
             target_attrs = _target_attrs(row)
@@ -220,22 +441,21 @@ class NetworkCalcs:
 
         for i, row in self.dep_table.iterrows():
             dependency_name = _dependency_name(row["source"], row["target"])
+            dist_thresh, dur_thresh = _link_thresholds(row)
             self._graph_calc.calc_dependencies(
-                source_attrs={"ci_type": row["source"]},
+                source_attrs={CI_TYPE_COL: row["source"]},
                 target_attrs=_target_attrs(row),
-                via_attrs={"ci_type": row["via_link"]},
-                link_attrs={"ci_type": dependency_name},
+                via_attrs={CI_TYPE_COL: row["via_link"]},
+                link_attrs={CI_TYPE_COL: dependency_name},
                 link_condition=row["link_condition"],
-                dist_thresh=row["thresh_dist"],
-                dur_thresh=row["thresh_dur"],
+                dist_thresh=dist_thresh,
+                dur_thresh=dur_thresh,
                 k=row["n_links"],
                 bidir_link=False,  # dependencies are directed from source to target
             )
 
-        # update network
+        # update network (the cached graph is reset by the network setter)
         self.network = Network.from_graphs(self.graph, crs=self.network.crs)
-        # Invalidate cached graph
-        self._graph_calc.full_reset()
 
     def cascade(
         self,
@@ -245,7 +465,7 @@ class NetworkCalcs:
         demand_var="el_consumption",
         friction_surf=None,
         rerouting=True,
-        access_check_method="routing",
+        recheck_paths=True,
     ):
         """Perform cascade failure propagation on the network
 
@@ -269,23 +489,24 @@ class NetworkCalcs:
         friction_surf : object, optional
             Friction surface for duration-based access checks. Default is ``None``.
         rerouting : bool, optional
-            If ``True``, end-users of dependencies with access constraint whose
-            source or path failed can be linked to another source (routing
-            mode). Dependencies without access constraint are never re-linked:
-            use ``n_links > 1`` in the dependency table for redundancy.
-            Default is ``True``.
-        access_check_method : str, optional
-            Method to check end-user access for dependencies with access
-            constraint, ``"routing"`` or ``"propagation"``. Default is
-            ``"routing"``. Dependencies without access constraint
-            (``access_cnstr=False``, e.g. power supply) keep their links and
-            propagate capacity with both methods (see
-            ``GraphCalcs.update_enduser_dependencies``).
+            If ``True`` (and ``recheck_paths`` is on), end-users whose source or
+            path failed can be linked to another functional source, for the dependencies whose optional
+            ``reroute`` column is ``True`` (the default). Dependencies with
+            ``reroute=False`` (e.g. power supply) keep their links. Default is
+            ``True``.
+        recheck_paths : bool, optional
+            If ``True``, the paths of ``"distance_via"`` end-user dependencies
+            are checked again along functional via links, and end-users are
+            rerouted as described for ``rerouting``; the other dependencies
+            keep their links and only the state of their sources counts. If
+            ``False``, all dependencies keep their links (no path check, no
+            rerouting). Default is ``True``.
 
         Raises
         ------
         ValueError
-            If no dependency table was provided.
+            If no dependency table was provided, or it is not valid (see
+            ``_check_dep_table``).
 
         Notes
         -----
@@ -305,6 +526,7 @@ class NetworkCalcs:
             raise ValueError(
                 "Cannot propagate cascade failure without a dependency table. Please provide a dependency table at initialization."
             )
+        _check_dep_table(self.dep_table)
 
         self._graph_calc.check_funcstates()
 
@@ -335,10 +557,8 @@ class NetworkCalcs:
             self.dep_table,
             friction_surf,
             rerouting=rerouting,
-            access_check_method=access_check_method,
+            recheck_paths=recheck_paths,
         )
 
-        # update network
+        # update network (the cached graph is reset by the network setter)
         self.network = Network.from_graphs(self.graph, crs=self.network.crs)
-        # Invalidate cached graph
-        self._graph_calc.full_reset()

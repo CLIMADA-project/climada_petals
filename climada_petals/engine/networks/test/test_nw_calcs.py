@@ -30,13 +30,16 @@ and the ``dependency_table`` fixture:
 """
 
 import copy as cp
+import logging
 
 import igraph as ig
 import numpy as np
+import pandas as pd
 import pytest
 
 from climada_petals.engine.networks.graph_calcs import GraphCalcs
-from climada_petals.engine.networks.nw_calcs import NetworkCalcs
+from climada_petals.engine.networks.nw_base import Network
+from climada_petals.engine.networks.nw_calcs import NetworkCalcs, _check_dep_table
 
 
 def people_values(network, col):
@@ -102,11 +105,20 @@ def test_graph_property(network_calcs):
     assert graph.ecount() == len(network_calcs.network.edges)
 
 
-def test_network_setter_updates_graph_calc(network_calcs, network_with_remote_node):
-    """Setting a new network keeps the internal GraphCalcs in sync."""
-    network_calcs.network = network_with_remote_node
+def test_network_setter_updates_graph_calc(network_calcs):
+    """The network is stored once, by the internal GraphCalcs; setting a new
+    network resets the cached graph, which is then built from the new one."""
+    assert network_calcs.graph.vcount() == 5  # build the graph of the old network
+    # a different network: the first 3 nodes only, no edges
+    new_network = Network(nodes=network_calcs.network.nodes.iloc[:3])
 
-    assert network_calcs._graph_calc.network is network_with_remote_node
+    network_calcs.network = new_network
+
+    assert network_calcs._graph_calc.network is new_network
+    assert network_calcs.network is new_network
+    assert network_calcs._graph_calc._graph is None
+    assert network_calcs.graph.vcount() == 3
+    assert network_calcs.graph.ecount() == 0
 
 
 @pytest.mark.parametrize("method", ["initialize_base_state", "setup_dependencies"])
@@ -134,6 +146,118 @@ def test_dep_table_without_bidir_column(network_calcs, dependency_table):
 
     dep_edges = network_calcs.graph.es.select(ci_type="dependency_healthcare_people")
     assert [(e.source, e.target) for e in dep_edges] == [(4, 0)]
+
+
+def _invalid_dep_table(dependency_table, case):
+    """Copy of the fixture table made invalid in one way."""
+    table = dependency_table.copy()
+    if case == "missing_column":
+        table = table.drop(columns="n_links")
+    elif case == "type_I":
+        table.loc[0, "type_I"] = "logical"
+    elif case == "link_condition":
+        table.loc[0, "link_condition"] = "nicest"
+    elif case == "distance_via_without_via":
+        table.loc[1, "via_link"] = None  # row 1: healthcare -> people, "distance_via"
+    elif case == "link_thresh_missing":
+        table.loc[1, "link_thresh"] = None  # row 1: "distance_via"
+    elif case == "link_thresh_negative":
+        table.loc[1, "link_thresh"] = -5
+    elif case == "old_thresh_columns":
+        table = table.drop(columns="link_thresh").assign(thresh_dist=10e6)
+    elif case == "reroute":
+        table["reroute"] = [True, "yes", None]
+    elif case == "n_links":
+        table.loc[0, "n_links"] = 0
+    elif case in ("pair_thresh_func", "pair_type_I"):
+        # second row for healthcare -> people with another link condition
+        extra = table.iloc[[1]].assign(link_condition="distance", via_link=None)
+        if case == "pair_thresh_func":
+            extra["thresh_func"] = 0.5
+        else:
+            extra["type_I"] = "functional"
+        table = pd.concat([table, extra], ignore_index=True)
+    elif case == "duplicated_pair":
+        table = pd.concat([table, table.iloc[[0]]], ignore_index=True)
+    return table
+
+
+@pytest.mark.parametrize(
+    "case, message",
+    [
+        ("missing_column", "missing the column"),
+        ("type_I", "'type_I' must be"),
+        ("link_condition", "'link_condition' must be one of"),
+        ("distance_via_without_via", "'via_link' is required"),
+        ("link_thresh_missing", "'link_thresh' must be a positive number"),
+        ("link_thresh_negative", "'link_thresh' must be a positive number"),
+        ("old_thresh_columns", "were replaced by 'link_thresh'"),
+        ("reroute", "'reroute' must be True, False or empty"),
+        ("n_links", "'n_links' must be a positive integer"),
+        ("duplicated_pair", "same source, target and 'link_condition'"),
+        ("pair_thresh_func", "different 'thresh_func'"),
+        ("pair_type_I", "different 'type_I'"),
+    ],
+)
+def test_check_dep_table_invalid(dependency_table, case, message):
+    """Invalid dependency tables raise a ValueError explaining the problem."""
+    with pytest.raises(ValueError, match=message):
+        _check_dep_table(_invalid_dep_table(dependency_table, case))
+
+
+def test_check_dep_table_warns_unused_via_link(dependency_table, caplog):
+    """A via_link on a row whose link condition does not use it is reported
+    (e.g. "distance", the straight-line distance, instead of "distance_via")."""
+    table = dependency_table.copy()
+    table.loc[1, "link_condition"] = "distance"  # healthcare -> people, via road
+
+    # the climada_petals logger does not propagate to the root logger, so the
+    # capture handler has to be attached to it directly
+    logger = logging.getLogger("climada_petals")
+    logger.addHandler(caplog.handler)
+    try:
+        _check_dep_table(table)
+    finally:
+        logger.removeHandler(caplog.handler)
+
+    assert "'via_link' is only used with ['distance_via']" in caplog.text
+
+
+def test_check_dep_table_warns_unused_link_thresh(dependency_table, caplog):
+    """A link_thresh on an "edgecond" row is reported as ignored."""
+    table = dependency_table.copy()
+    table.loc[0, "link_thresh"] = 5e6  # row 0: road -> people, "edgecond"
+
+    logger = logging.getLogger("climada_petals")
+    logger.addHandler(caplog.handler)
+    try:
+        _check_dep_table(table)
+    finally:
+        logger.removeHandler(caplog.handler)
+
+    assert "'link_thresh' is not used with ['edgecond']" in caplog.text
+
+
+def test_check_dep_table_several_link_conditions(dependency_table):
+    """A pair can have several rows with different link conditions."""
+    extra = dependency_table.iloc[[1]].assign(link_condition="distance", via_link=None)
+    _check_dep_table(pd.concat([dependency_table, extra], ignore_index=True))
+
+
+def test_check_dep_table_valid(dependency_table):
+    """The fixture table is valid; edgecond rows need no via_link."""
+    _check_dep_table(dependency_table)
+
+
+@pytest.mark.parametrize(
+    "method", ["initialize_base_state", "setup_dependencies", "cascade"]
+)
+def test_methods_check_dep_table(network_calcs, dependency_table, method):
+    """The methods using the dependency table check it first."""
+    network_calcs.dep_table = _invalid_dep_table(dependency_table, "duplicated_pair")
+
+    with pytest.raises(ValueError, match="same source, target and"):
+        getattr(network_calcs, method)()
 
 
 # ========================================================================
@@ -222,25 +346,35 @@ def test_add_physical_links(
     assert not network_calcs.network.edges.iloc[:n_edges]["added"].eq(True).any()
 
 
-@pytest.mark.parametrize("bidir_link", [True, None])
-def test_add_physical_links_bidir(network_calcs, physical_dependencies, bidir_link):
-    """bidir_link=True adds the links in both directions; without the column,
-    a single link per pair is added."""
+@pytest.mark.parametrize("bidir_link", [None, False])
+def test_add_physical_links_one_link_per_pair(
+    network_calcs, physical_dependencies, bidir_link
+):
+    """One link per pair is added, without a bidir_link column or with False."""
     if bidir_link is None:
-        physical_dependencies = physical_dependencies.drop(columns="bidir_link")
-        expected = {(1, 0), (4, 0)}
+        physical_dependencies = physical_dependencies.drop(
+            columns="bidir_link", errors="ignore"
+        )
     else:
         physical_dependencies["bidir_link"] = bidir_link
-        expected = {(1, 0), (0, 1), (4, 0), (0, 4)}
     n_edges = len(network_calcs.network.edges)
 
     network_calcs.add_physical_links(physical_dependencies)
 
     added_edges = network_calcs.network.edges.iloc[n_edges:]
-    assert {
-        (int(e.from_id), int(e.to_id)) for e in added_edges.itertuples()
-    } == expected
-    assert len(added_edges) == len(expected)
+    assert {(int(e.from_id), int(e.to_id)) for e in added_edges.itertuples()} == {
+        (1, 0),
+        (4, 0),
+    }
+    assert len(added_edges) == 2
+
+
+def test_add_physical_links_bidir_raises(network_calcs, physical_dependencies):
+    """Links in both directions are not supported."""
+    physical_dependencies["bidir_link"] = [False, True]
+
+    with pytest.raises(ValueError, match="'bidir_link=True' is not supported"):
+        network_calcs.add_physical_links(physical_dependencies)
 
 
 def test_setup_dependencies(network_calcs, expected_dep_pairs):
@@ -280,11 +414,12 @@ def test_cascade_no_failure(network_calcs, rerouting):
     ]
 
 
-def test_cascade_no_failure_propagation(network_calcs):
-    """The 'propagation' access check gives the same result without failures."""
+def test_cascade_no_failure_without_path_checks(network_calcs):
+    """Without path checks (recheck_paths=False), the result is the same
+    without failures."""
     prepared_network_calcs(network_calcs)
 
-    network_calcs.cascade(access_check_method="propagation")
+    network_calcs.cascade(recheck_paths=False)
 
     network = network_calcs.network
     assert people_values(network, "actual_supply_road_people") == [1]

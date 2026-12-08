@@ -89,6 +89,26 @@ def _new_axes(axes, projection):
     return axes.get_figure(), axes
 
 
+def _lighten(color, amount=0.6):
+    """Mix ``color`` with white: 0 keeps the colour, 1 gives white."""
+    rgb = np.array(mpl.colors.to_rgb(color))
+    return tuple(rgb + (1 - rgb) * amount)
+
+
+def _lighten_style(style):
+    """Copy of the plot keywords ``style`` with a lighter ``color`` / ``cmap``.
+
+    A ``cmap`` is lightened if it is a :class:`ListedColormap` (as created in
+    :func:`infra_plot`); other colormaps are kept.
+    """
+    style = dict(style)
+    if "color" in style:
+        style["color"] = _lighten(style["color"])
+    if isinstance(style.get("cmap"), ListedColormap):
+        style["cmap"] = ListedColormap([_lighten(c) for c in style["cmap"].colors])
+    return style
+
+
 def _marker_sizes(population, max_size=100):
     """Marker areas proportional to the population, the largest ``max_size``."""
     largest = population.max() if len(population) else 0
@@ -166,6 +186,7 @@ def infra_plot(
     ci_kwargs=None,
     cbar_kwargs=None,
     marker_scale=1.0,
+    added_kwargs=None,
 ):
     """Plot critical infrastructure network elements.
 
@@ -191,8 +212,13 @@ def infra_plot(
         (``func_tot < 1``). Ignored if there is no ``func_tot`` column (before
         ``initialize_base_state``). Default: True.
     road_mask : bool, optional
-        Do not plot the road edges added by the module (links to facilities
-        and people, see :data:`ADDED_COL`). Default: True.
+        Do not plot the road edges added by the module (cluster links and
+        links to facilities and people, see :data:`ADDED_COL`). Default:
+        True. When added edges are plotted (``road_mask=False``, and always
+        for the other line types), they are drawn in a lighter colour than
+        the input edges of the same type, with their own legend entry
+        ``"{ci_type} (added by module)"``, so that they are not mistaken for
+        real infrastructure.
     axes : cartopy.mpl.geoaxes.GeoAxes, optional
         Axes to plot on. If None, a new figure and axes are created.
     legend : bool, optional
@@ -215,6 +241,11 @@ def infra_plot(
         end-user markers, which stay proportional to the population.
         ``pop_kwargs={"marker_scale": ...}`` sets the end users separately.
         Default: 1.
+    added_kwargs : dict, optional
+        Keyword arguments for the edges added by the module; they override
+        the style of these edges, which is the style of the input edges
+        (incl. ``ci_kwargs``) with a lighter colour. E.g.
+        ``{"color": "orange"}`` or ``{"linestyle": "dotted"}``.
 
     Returns
     -------
@@ -227,6 +258,7 @@ def infra_plot(
     pop_kwargs = dict(pop_kwargs or {})
     ci_kwargs = dict(ci_kwargs or {})
     cbar_kwargs = dict(cbar_kwargs or {})
+    added_kwargs = dict(added_kwargs or {})
     if ci_types is None:
         ci_types = network.nodes.ci_type.unique()
     fig, axes = _new_axes(axes, projection)
@@ -271,6 +303,7 @@ def infra_plot(
                 plot_df = plot_df[plot_df["func_tot"] < 1]
             if road_mask and ci_type == "road":
                 plot_df = plot_df[~_added_mask(plot_df)]
+            is_added = _added_mask(plot_df)
 
             line_kw = dict(
                 transform=transform,
@@ -282,12 +315,20 @@ def infra_plot(
                 # One CI type per call: plot with a plain colour, not by the
                 # text column.
                 line_kw["color"] = color
-                line_kw.update(ci_kwargs)
-                plot_df.plot(ax=axes, **line_kw)
+                plot_args = ()
             else:
                 line_kw.update(cmap=cmap, vmin=vmin, vmax=vmax)
-                line_kw.update(ci_kwargs)
-                plot_df.plot(plot_col, ax=axes, **line_kw)
+                plot_args = (plot_col,)
+            line_kw.update(ci_kwargs)
+            plot_df[~is_added].plot(*plot_args, ax=axes, **line_kw)
+
+            if is_added.any():
+                # edges added by the module: lighter, below the input edges
+                added_kw = _lighten_style(line_kw)
+                added_kw["label"] = f"{ci_type} (added by module)"
+                added_kw["zorder"] = line_kw["zorder"] - 0.5
+                added_kw.update(added_kwargs)
+                plot_df[is_added].plot(*plot_args, ax=axes, **added_kw)
         else:
             plot_df = network.nodes[network.nodes.ci_type == ci_type]
             if mask_func_ci and "func_tot" in plot_df.columns:

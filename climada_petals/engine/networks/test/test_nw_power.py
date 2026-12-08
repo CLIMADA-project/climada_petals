@@ -148,7 +148,7 @@ def _power_network(with_dependencies):
 
     With ``with_dependencies``, the dependency edges to the closest line node
     are included (L2->E1, L3->E2, L5->E3, L5->H), as ``setup_dependencies``
-    creates them with ``link_condition="closest"`` and
+    creates them with ``link_condition="distance"`` and
     ``target_filter="electrified"``.
     """
     labels = list(POWER_IDS)
@@ -202,7 +202,8 @@ def power_network_with_dependencies():
 
 def _power_dependency_table(thresh_people=0.6, thresh_healthcare=0.6, **columns):
     """Dependency table as used with the reference implementation: electrified people and
-    hospitals depend on their closest power line node (straight line).
+    hospitals depend on their closest power line node (straight line,
+    ``"distance"``), with fixed links (``reroute=False``).
     ``columns`` replace columns for both rows."""
     table = pd.DataFrame(
         {
@@ -212,11 +213,9 @@ def _power_dependency_table(thresh_people=0.6, thresh_healthcare=0.6, **columns)
             "type_II": ["physical", "physical"],
             "via_link": [None, None],
             "thresh_func": [thresh_people, thresh_healthcare],
-            "link_condition": ["closest", "closest"],
-            "thresh_dist": [np.inf, np.inf],
-            "thresh_dur": [np.nan, np.nan],
-            "bidir_link": [False, False],
-            "access_cnstr": [False, False],
+            "link_condition": ["distance", "distance"],
+            "link_thresh": [np.inf, np.inf],
+            "reroute": [False, False],
             "n_links": [1, 1],
             "target_filter": ["electrified", None],
         }
@@ -291,15 +290,15 @@ def _without_link(network, src, tgt):
     )
 
 
-def _base_then_disrupted(network, dep_table, failures, access_check_method):
+def _base_then_disrupted(network, dep_table, failures, recheck_paths):
     """New code: base-state cascade, then the failures, then the cascade again."""
     nc_base = NetworkCalcs(network, dep_table=dep_table)
     nc_base.initialize_base_state()
-    nc_base.cascade(access_check_method=access_check_method)
+    nc_base.cascade(recheck_paths=recheck_paths)
     disrupted = nc_base.network
     _fail(disrupted, **failures)
     nc_disr = NetworkCalcs(disrupted, dep_table=dep_table)
-    nc_disr.cascade(access_check_method=access_check_method)
+    nc_disr.cascade(recheck_paths=recheck_paths)
     return nc_disr.network
 
 
@@ -496,7 +495,7 @@ def test_reference_merges_clusters_through_people(
 
 
 # ========================================================================
-# Dependency setup: closest links and target filter (P2)
+# Dependency setup: straight-line links and target filter (P2)
 # ========================================================================
 
 
@@ -507,7 +506,7 @@ def _setup(network, dep_table):
     return nc.network
 
 
-def test_setup_dependencies_closest(power_network, power_dependency_table):
+def test_setup_dependencies_distance(power_network, power_dependency_table):
     """Each electrified person and the hospital are linked to their closest
     line node (straight line); N1 is not electrified."""
     network = _setup(power_network, power_dependency_table)
@@ -520,7 +519,7 @@ def test_setup_dependencies_closest(power_network, power_dependency_table):
     )
 
 
-def test_setup_dependencies_closest_without_target_filter(power_network):
+def test_setup_dependencies_distance_without_target_filter(power_network):
     """Without a target filter, every person is linked."""
     dep_table = _power_dependency_table(target_filter=None)
 
@@ -531,7 +530,7 @@ def test_setup_dependencies_closest_without_target_filter(power_network):
     )
 
 
-def test_setup_dependencies_closest_n_links(power_network):
+def test_setup_dependencies_distance_n_links(power_network):
     """``n_links`` closest line nodes per target."""
     dep_table = _power_dependency_table(n_links=2)
 
@@ -547,10 +546,10 @@ def test_setup_dependencies_closest_n_links(power_network):
     )
 
 
-def test_setup_dependencies_closest_thresh_dist(power_network):
+def test_setup_dependencies_distance_link_thresh(power_network):
     """Straight-line distance in metres: E2 and E3 are 334 m from their line
     node, E1 352 m and H 401 m."""
-    dep_table = _power_dependency_table(thresh_dist=340)
+    dep_table = _power_dependency_table(link_thresh=340)
 
     network = _setup(power_network, dep_table)
 
@@ -581,13 +580,13 @@ def test_setup_dependencies_cascade_without_warning(network_calcs, nw_caplog):
     assert not dep_edges.empty
     assert dep_edges["func_tot"].isna().all()
 
-    network_calcs.cascade(access_check_method="propagation")
+    network_calcs.cascade(recheck_paths=False)
 
     assert "have no functional state" not in nw_caplog.text
 
 
 # ========================================================================
-# Power clusters (P3; access_check_method="propagation")
+# Power clusters (P3; recheck_paths=False)
 # ========================================================================
 
 
@@ -600,7 +599,7 @@ def test_power_cascade_hand_cases(power_network_with_dependencies, name):
         power_network_with_dependencies,
         dep_table,
         scenario["failures"],
-        "propagation",
+        False,
     )
 
     _assert_scenario(network, scenario)
@@ -614,7 +613,7 @@ def test_power_cascade_access_states(
         power_network_with_dependencies,
         power_dependency_table,
         {"edges": [("L2", "L3")]},
-        "propagation",
+        False,
     )
 
     assert _values(network, ["E1", "E2", "N1"], "access_state_power_line_people") == [
@@ -630,7 +629,7 @@ def test_power_cluster_without_demand_has_full_capacity(
     """No person depends on cluster B: ratio 1 (as in the reference implementation)."""
     network = _without_link(power_network_with_dependencies, "L5", "E3")
 
-    network = _base_then_disrupted(network, power_dependency_table, {}, "propagation")
+    network = _base_then_disrupted(network, power_dependency_table, {}, False)
 
     np.testing.assert_allclose(
         _values(network, ["L4", "L5"], "capacity_power_line_people"), [1, 1]
@@ -650,7 +649,7 @@ def test_power_clusters_not_merged_through_people(
     )
 
     network = _base_then_disrupted(
-        network, power_dependency_table, {"nodes": ["P2"]}, "propagation"
+        network, power_dependency_table, {"nodes": ["P2"]}, False
     )
 
     np.testing.assert_allclose(
@@ -668,15 +667,15 @@ def test_power_cascade_missing_source_var_raises(
     nc.initialize_base_state()
 
     with pytest.raises(ValueError, match="el_generation"):
-        nc.cascade(access_check_method="propagation")
+        nc.cascade(recheck_paths=False)
 
 
 # ========================================================================
-# Fixed links without access constraint in routing mode (P4)
+# Fixed links (reroute=False) with recheck_paths=True (P4)
 # ========================================================================
 
 
-def test_routing_keeps_links_without_access_constraint(
+def test_recheck_keeps_fixed_links(
     power_network_with_dependencies, power_dependency_table
 ):
     """Line node L2 fails: E1 is not re-linked to another line node."""
@@ -684,7 +683,7 @@ def test_routing_keeps_links_without_access_constraint(
         power_network_with_dependencies,
         power_dependency_table,
         {"nodes": ["L2"]},
-        "routing",
+        True,
     )
 
     assert _values(network, ["E1"], "actual_supply_power_line_people") == [0]
@@ -693,12 +692,12 @@ def test_routing_keeps_links_without_access_constraint(
     )
 
 
-def test_routing_uses_cluster_capacity(power_network_with_dependencies):
+def test_recheck_uses_cluster_capacity(power_network_with_dependencies):
     """Cluster B covers 60 % of its demand, 70 % are needed."""
     dep_table = _power_dependency_table(0.7, 0.7)
 
     network = _base_then_disrupted(
-        power_network_with_dependencies, dep_table, {}, "routing"
+        power_network_with_dependencies, dep_table, {}, True
     )
 
     _assert_scenario(network, SCENARIOS["thresh_0.7"])
@@ -706,7 +705,7 @@ def test_routing_uses_cluster_capacity(power_network_with_dependencies):
 
 def test_power_end_to_end(power_network, power_dependency_table):
     """As in the tutorial: setup_dependencies, base-state cascade, then a
-    failed line node and the cascade again (default routing mode)."""
+    failed line node and the cascade again (default options)."""
     nc = NetworkCalcs(power_network, dep_table=power_dependency_table)
     nc.initialize_base_state()
     nc.setup_dependencies()
@@ -844,7 +843,7 @@ _COMPARED = [
 ]
 
 
-def _compare_with_reference(access_check_method):
+def _compare_with_reference(recheck_paths):
     """Run the new cascade and the reference on each random network (one
     cascade from the initial state with the failures applied) and assert
     that line capacities, people supply and hospital states are equal; the
@@ -854,7 +853,7 @@ def _compare_with_reference(access_check_method):
         failed, dep_table = _random_failed_network(seed)
         expected = _reference_cascade(cp.deepcopy(failed), dep_table)
         nc = NetworkCalcs(failed, dep_table=dep_table)
-        nc.cascade(access_check_method=access_check_method)
+        nc.cascade(recheck_paths=recheck_paths)
         for ci_type, col in _COMPARED:
             got = _by_id(nc.network, ci_type, col)
             exp = _by_id(expected, ci_type, col)
@@ -885,12 +884,12 @@ def test_random_power_networks_cover_the_cases():
     assert {0, 1} <= set(health)
 
 
-def test_power_cascade_matches_reference_propagation():
-    _compare_with_reference("propagation")
+def test_power_cascade_matches_reference_without_recheck():
+    _compare_with_reference(recheck_paths=False)
 
 
-def test_power_cascade_matches_reference_routing():
-    _compare_with_reference("routing")
+def test_power_cascade_matches_reference_with_recheck():
+    _compare_with_reference(recheck_paths=True)
 
 
 # ========================================================================

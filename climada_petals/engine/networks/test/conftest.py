@@ -19,7 +19,10 @@ with CLIMADA. If not, see <https://www.gnu.org/licenses/>.
 Shared pytest fixtures for the network module tests.
 
 Pytest discovers the fixtures in this file automatically; test modules do not
-need to import them.
+need to import them. Fixtures are created anew for each test, so a test can
+modify them freely. Derived fixtures (e.g. ``network_with_remote_node``) build
+on their base fixture's objects and modify them, so within one test, request
+only one network fixture of a chain (or copy it).
 
 Toy networks (EPSG:4326)
 ------------------------
@@ -35,10 +38,7 @@ connected by 4 directed edges 0->1->2->3->4.
 ``network_with_source_fail``: both healthcare nodes dysfunctional.
 """
 
-import copy as cp
 import logging
-import shutil
-import tempfile
 
 import geopandas as gpd
 import numpy as np
@@ -64,14 +64,6 @@ def nw_caplog(caplog):
     logger.addHandler(caplog.handler)
     yield caplog
     logger.removeHandler(caplog.handler)
-
-
-@pytest.fixture
-def temp_dir():
-    """Create a temporary directory for file operations"""
-    temp_dir = tempfile.mkdtemp()
-    yield temp_dir
-    shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 @pytest.fixture
@@ -245,9 +237,9 @@ def nodes_only_network():
 @pytest.fixture
 def network_with_ci_types(edges_gdf, nodes_gdf):
     """Chain network with ci_types: people (0), road (1-3), healthcare (4)."""
-    nodes = cp.deepcopy(nodes_gdf)
+    nodes = nodes_gdf
     nodes["ci_type"] = ["people", "road", "road", "road", "healthcare"]
-    edges = cp.deepcopy(edges_gdf)
+    edges = edges_gdf
     edges["ci_type"] = "road"
     nodes["func_tot"] = 1
     edges["func_tot"] = 1
@@ -257,7 +249,7 @@ def network_with_ci_types(edges_gdf, nodes_gdf):
 @pytest.fixture
 def network_with_remote_node_missing_edge(network_with_ci_types):
     """Chain network plus an unconnected, remote healthcare node 5 at (4, 50)."""
-    network = cp.deepcopy(network_with_ci_types)
+    network = network_with_ci_types
     # add far away hospital node
     new_node = gpd.GeoDataFrame(
         {
@@ -276,7 +268,7 @@ def network_with_remote_node_missing_edge(network_with_ci_types):
 @pytest.fixture
 def network_with_remote_node(network_with_remote_node_missing_edge):
     """Chain network plus a remote healthcare node 5 connected by road edge 2->5."""
-    network = cp.deepcopy(network_with_remote_node_missing_edge)
+    network = network_with_remote_node_missing_edge
     # add edge from last road node to far away hospital node
     new_edge = gpd.GeoDataFrame(
         {
@@ -299,7 +291,7 @@ def network_with_remote_node(network_with_remote_node_missing_edge):
 @pytest.fixture
 def network_with_edge_fail(network_with_remote_node):
     """Remote-node network with road edge 3->4 and road node 2 dysfunctional."""
-    network = cp.deepcopy(network_with_remote_node)
+    network = network_with_remote_node
     network.edges.loc[3, "func_tot"] = 0  # road edge 3->4
     network.nodes.loc[2, "func_tot"] = 0  # road node 2
     return network
@@ -308,7 +300,7 @@ def network_with_edge_fail(network_with_remote_node):
 @pytest.fixture
 def network_with_source_fail(network_with_remote_node):
     """Remote-node network with both healthcare nodes (4 and 5) dysfunctional."""
-    network = cp.deepcopy(network_with_remote_node)
+    network = network_with_remote_node
     network.nodes.loc[network.nodes["ci_type"] == "healthcare", "func_tot"] = 0
     return network
 
@@ -321,31 +313,31 @@ def network_with_source_fail(network_with_remote_node):
 @pytest.fixture
 def graph_calcs(network_with_ci_types):
     """Create GraphCalcs instance with test network"""
-    return GraphCalcs(network=network_with_ci_types, directed=True)
+    return GraphCalcs(network=network_with_ci_types)
 
 
 @pytest.fixture
 def graph_calcs_with_source_fail(network_with_source_fail):
     """Create GraphCalcs instance with test network containing CI failures"""
-    return GraphCalcs(network=network_with_source_fail, directed=True)
+    return GraphCalcs(network=network_with_source_fail)
 
 
 @pytest.fixture
 def graph_calcs_with_edge_ci_fail(network_with_edge_fail):
     """Create GraphCalcs instance with test network containing edge CI failures"""
-    return GraphCalcs(network=network_with_edge_fail, directed=True)
+    return GraphCalcs(network=network_with_edge_fail)
 
 
 @pytest.fixture
 def graph_calcs_with_remote_node_missing_edge(network_with_remote_node_missing_edge):
     """Create GraphCalcs instance with test network containing missing edge"""
-    return GraphCalcs(network=network_with_remote_node_missing_edge, directed=True)
+    return GraphCalcs(network=network_with_remote_node_missing_edge)
 
 
 @pytest.fixture
 def graph_calcs_with_remote_node(network_with_remote_node):
     """Create GraphCalcs instance with test network containing remote node"""
-    return GraphCalcs(network=network_with_remote_node, directed=True)
+    return GraphCalcs(network=network_with_remote_node)
 
 
 # ========================================================================
@@ -362,13 +354,11 @@ def dependency_table():
             "target": ["people", "people", "healthcare"],
             "type_I": ["enduser", "enduser", "functional"],
             "type_II": ["logical", "logical", "logical"],
-            "via_link": ["none", "road", "none"],
+            "via_link": [None, "road", None],
             "thresh_func": [1, 1, 1],
-            "link_condition": ["edgecond", "distance", "edgecond"],
-            "thresh_dist": [5e6, 10e6, 10e6],
-            "thresh_dur": [np.inf, np.inf, np.inf],
+            "link_condition": ["edgecond", "distance_via", "edgecond"],
+            "link_thresh": [None, 10e6, None],
             "bidir_link": [False, False, False],
-            "access_cnstr": [False, True, False],
             "n_links": [1, 1, 1],
         }
     )
@@ -383,7 +373,6 @@ def physical_dependencies():
             "target": ["people", "people"],
             "link": ["road", "healthcare"],
             "thresh_dist": [5e6, 10e6],
-            "bidir_link": [False, False],
             "n_links": [1, 1],
         }
     )
@@ -396,7 +385,7 @@ def expected_physical_links():
     For the default toy network and ``n_links=1``:
     - road -> people links connect road node 1 to people node 0
     - healthcare -> people links connect healthcare node 4 to people node 0
-    With ``bidir_link=False`` (default), one link per pair is added.
+    One link per pair is added.
     """
     return {
         "added_edge_count": 2,
@@ -478,9 +467,9 @@ def network_projected_disconnected(edges_projected_gdf, nodes_projected_gdf):
     Nodes 0-2 form a connected cluster; node 3 is isolated.
     Closest gap: node 2 → node 3 = 800 m.
     """
-    nodes = cp.deepcopy(nodes_projected_gdf)
+    nodes = nodes_projected_gdf
     nodes["ci_type"] = ["people", "road", "road", "healthcare"]
-    edges = cp.deepcopy(edges_projected_gdf)
+    edges = edges_projected_gdf
     edges["ci_type"] = "road"
     nodes["func_tot"] = 1
     edges["func_tot"] = 1
@@ -490,7 +479,7 @@ def network_projected_disconnected(edges_projected_gdf, nodes_projected_gdf):
 @pytest.fixture
 def graph_calcs_projected_disconnected(network_projected_disconnected):
     """GraphCalcs instance for a disconnected projected-CRS network."""
-    return GraphCalcs(network=network_projected_disconnected, directed=True)
+    return GraphCalcs(network=network_projected_disconnected)
 
 
 @pytest.fixture
