@@ -413,7 +413,8 @@ def _dependency_table():
         {
             "source": ["healthcare", "education", "education", "road", "healthcare"],
             "target": ["people", "people", "road", "people", "road"],
-            "thresh_dist": [1.0, 1.0, 1.0, 1.0, 1.0],
+            "link_condition": ["distance_via"] * 5,
+            "link_thresh": [1.0, 1.0, 1.0, 1.0, 1.0],
         }
     )
 
@@ -425,7 +426,7 @@ def test_set_travel_distance_threshs():
     )
 
     # DICT_SPEEDS["SDN"] = 72 km/h -> 72 x 1000 x 2 h = 144 000 m
-    assert result["thresh_dist"].tolist() == [
+    assert result["link_thresh"].tolist() == [
         144000,  # healthcare -> people: set
         144000,  # education -> people: set
         1.0,  # education -> road: other target, unchanged
@@ -440,7 +441,7 @@ def test_set_travel_distance_threshs_other_source_single_str():
         _dependency_table(), "SDN", sources="road", hrs_max=1
     )
 
-    assert result["thresh_dist"].tolist() == [1.0, 1.0, 1.0, 72000, 1.0]
+    assert result["link_thresh"].tolist() == [1.0, 1.0, 1.0, 72000, 1.0]
 
 
 def test_set_travel_distance_threshs_other_target():
@@ -449,7 +450,7 @@ def test_set_travel_distance_threshs_other_target():
         _dependency_table(), "SDN", sources=["education"], target="road"
     )
 
-    assert result["thresh_dist"].tolist() == [1.0, 1.0, 72000, 1.0, 1.0]
+    assert result["link_thresh"].tolist() == [1.0, 1.0, 72000, 1.0, 1.0]
     assert nwu.DEF_END_USER == "people"
 
 
@@ -459,7 +460,20 @@ def test_set_travel_distance_threshs_unknown_country():
     )
 
     # DICT_SPEEDS["other"] = 73 km/h
-    assert result["thresh_dist"].iloc[1] == 73000
+    assert result["link_thresh"].iloc[1] == 73000
+
+
+def test_set_travel_distance_threshs_only_distance_rows():
+    """Only distance-based rows are set: a "duration" threshold is in minutes."""
+    table = _dependency_table()
+    table.loc[1, "link_condition"] = "duration"  # education -> people
+    table.loc[0, "link_condition"] = "distance"  # healthcare -> people
+
+    result = nwu.set_travel_distance_threshs(
+        table, "SDN", sources=["healthcare", "education"], hrs_max=1
+    )
+
+    assert result["link_thresh"].tolist() == [72000, 1.0, 1.0, 1.0, 1.0]
 
 
 def test_set_travel_distance_threshs_does_not_modify_input():
@@ -467,7 +481,7 @@ def test_set_travel_distance_threshs_does_not_modify_input():
 
     nwu.set_travel_distance_threshs(table, "SDN", sources=["healthcare", "education"])
 
-    assert table["thresh_dist"].tolist() == [1.0] * 5
+    assert table["link_thresh"].tolist() == [1.0] * 5
 
 
 # ========================================================================

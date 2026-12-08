@@ -161,6 +161,9 @@ class Network:
       ``initialize_capacity``.
     - ``access_state_{source}_{target}``, ``actual_supply_{source}_{target}``
       (``nodes``): set by ``initialize_supply`` and updated by the cascade.
+    - ``link_condition`` (``edges``): method that created a dependency link
+      (``"distance"``, ``"distance_via"``, ``"duration"`` or ``"edgecond"``),
+      set by ``GraphCalcs.calc_dependencies``; empty for other edges.
     """
 
     # map methods

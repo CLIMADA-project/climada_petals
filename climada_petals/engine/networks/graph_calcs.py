@@ -23,7 +23,13 @@ import geopandas as gpd
 
 import scipy
 from scipy.spatial import cKDTree
-from climada_petals.engine.networks.nw_base import Network
+from climada_petals.engine.networks.nw_base import (
+    Network,
+    CI_TYPE_COL,
+    TOTAL_FUNC_STATE_COL,
+    ENDUSER_TYPE,
+    TYPE_I_COL,
+)
 from climada_petals.engine.networks.nw_utils import (
     ACCESS_DISRUPTED,
     ACCESS_DISRUPTED_SOURCE,
@@ -46,6 +52,124 @@ from climada.engine import ImpactCalc
 from climada.util import lines_polys_handler as u_lp
 
 LOGGER = logging.getLogger(__name__)
+
+# Columns and values of the dependency table. Defined here rather than in
+# nw_calcs, which imports them: nw_calcs imports graph_calcs, so graph_calcs
+# cannot import from nw_calcs. To be moved to a constants module.
+FUNCTIONAL_TYPE = "functional"
+LINK_CONDITION_COL = "link_condition"
+VIA_LINK_COL = "via_link"
+N_LINKS_COL = "n_links"
+THRESH_FUNC_COL = "thresh_func"
+LINK_THRESH_COL = "link_thresh"
+"""Threshold of the link condition: maximum distance in meters for
+``"distance"`` / ``"distance_via"``, maximum travel time in minutes for
+``"duration"``; not used for ``"edgecond"``."""
+REROUTE_COL = "reroute"
+"""Optional column: whether the targets of an end-user dependency can switch to
+another functional source after a disruption (default ``True``)."""
+
+# Values of the link_condition column
+LINK_DISTANCE = "distance"
+LINK_DISTANCE_VIA = "distance_via"
+LINK_DURATION = "duration"
+LINK_EDGECOND = "edgecond"
+LINK_CONDITIONS = (LINK_DISTANCE, LINK_DISTANCE_VIA, LINK_DURATION, LINK_EDGECOND)
+"""Accepted values of the ``link_condition`` column."""
+
+LINK_CONDITIONS_RECHECKED = (LINK_DISTANCE_VIA,)
+"""Link conditions whose path along ``via_link`` is checked again after a
+disruption (end-user dependencies, ``recheck_paths=True``). Links
+made with the other conditions are kept; only the state of their source
+counts."""
+
+
+def _link_thresholds(row):
+    """Distance and duration thresholds of a dependency row
+
+    Converts the ``link_thresh`` column into the ``dist_thresh`` and
+    ``dur_thresh`` arguments of ``GraphCalcs.calc_dependencies``.
+
+    Parameters
+    ----------
+    row : pd.Series
+        Dependency row with ``link_condition`` and ``link_thresh``.
+
+    Returns
+    -------
+    tuple
+        ``(dist_thresh, dur_thresh)``. For ``"duration"``, ``dist_thresh`` is
+        ``np.inf`` (no straight-line pre-selection of candidate sources).
+    """
+    condition = row[LINK_CONDITION_COL]
+    if condition in (LINK_DISTANCE, LINK_DISTANCE_VIA):
+        return row[LINK_THRESH_COL], None
+    if condition == LINK_DURATION:
+        return np.inf, row[LINK_THRESH_COL]
+    return None, None
+
+
+def _dependency_groups(df_dependencies, type_I):
+    """Rows of the dependency table grouped by source-target pair
+
+    Parameters
+    ----------
+    df_dependencies : pd.DataFrame
+        Dependency table.
+    type_I : str
+        Only rows with this ``type_I`` are used.
+
+    Returns
+    -------
+    list of list of pd.Series
+        One list of rows per source-target pair, in table order. A pair has
+        several rows when its dependency is modelled with several link
+        conditions.
+
+    Raises
+    ------
+    ValueError
+        If rows of the same pair differ in ``type_I`` or ``thresh_func``
+        (checked on the whole table).
+    """
+    pairs = df_dependencies.groupby(["source", "target"], sort=False)
+    for col in (TYPE_I_COL, THRESH_FUNC_COL):
+        if col not in df_dependencies.columns:
+            continue
+        differs = (
+            pairs[col]
+            .transform(lambda values: values.nunique(dropna=False) > 1)
+            .astype(bool)
+        )
+        if differs.any():
+            names = sorted(
+                {
+                    f"{source} -> {target}"
+                    for source, target in df_dependencies.loc[
+                        differs, ["source", "target"]
+                    ].itertuples(index=False)
+                }
+            )
+            raise ValueError(
+                f"Dependency rows {names} have the same source and target but a "
+                f"different '{col}'. Rows of the same pair model one dependency "
+                f"with several link conditions and must have the same '{col}'."
+            )
+
+    rows = df_dependencies[df_dependencies[TYPE_I_COL] == type_I]
+    groups = {}
+    for __, row in rows.iterrows():
+        groups.setdefault((row.source, row.target), []).append(row)
+    return list(groups.values())
+
+
+def _reroute_row(row):
+    """Value of the optional ``reroute`` column of a dependency row
+
+    Missing column or empty value means ``True``.
+    """
+    value = row.get(REROUTE_COL, True)
+    return True if pd.isna(value) else bool(value)
 
 
 class GraphCalcs:
@@ -88,8 +212,7 @@ class GraphCalcs:
         from climada_petals.engine.networks.graph_calcs import GraphCalcs
 
         network = Network(edges=edges_gdf, nodes=nodes_gdf)
-        gc = GraphCalcs(network=network, directed=True)
-
+        gc = GraphCalcs(network=network)
 
         # Link vertices
         gc.link_vertices_closest_k(
@@ -106,26 +229,26 @@ class GraphCalcs:
             target_attrs={'ci_type': 'people'},
             via_attrs={'ci_type': 'road'},
             link_attrs={'ci_type': 'dependency_road_people'},
-            link_condition='distance',
+            link_condition='distance_via',
             dist_thresh=10000,
             dur_thresh=np.inf,
             k=1,
             bidir_link=False
         )
 
-        # Check access and cascade
-        gc._check_access(row, friction_surf=None, rerouting=True)
+        # Update functional states and end-user access, using the
+        # dependency table (one row per dependency, as for NetworkCalcs)
+        gc.update_functional_dependencies(dep_table)
+        gc.update_enduser_dependencies(dep_table, friction_surf=None, rerouting=True)
     """
 
-    def __init__(self, network, directed=True, friction_surf=None, auto_sync=False):
+    def __init__(self, network, friction_surf=None, auto_sync=False):
         """Create graph-calculation helper for a network
 
         Parameters
         ----------
         network : Network
             Network to perform graph calculations on.
-        directed : bool, optional
-            If ``True``, create a directed graph. Default is ``True``.
         friction_surf : object, optional
             Friction surface used for duration-based linking. Default is ``None``.
         auto_sync : bool, optional
@@ -136,8 +259,8 @@ class GraphCalcs:
 
         Notes
         -----
-        Graph calculations require a directed graph: dependency edges are directed
-        from the source (provider) to the target (user). Physical edges such as
+        The graph is always directed: dependency edges are directed from the
+        source (provider) to the target (user). Physical edges such as
         roads are treated as direction-free in routing and connectivity checks.
 
         When ``auto_sync=True``, each graph-modifying method will call ``sync()``
@@ -145,13 +268,12 @@ class GraphCalcs:
         graph modifications. This adds minor overhead but improves usability.
 
         The vertex and edge attribute ``_orig_id`` is reserved for internal use: it
-        temporarily stores graph indices while subgraphs are built and is removed
-        afterwards. A column of that name in the network nodes or edges is
+        temporarily stores graph indices while subgraphs are built (see ``_create_subgraph``)
+        and is removed afterwards. A column of that name in the network nodes or edges is
         overwritten and deleted.
         """
         self.network = network
         self._graph = None
-        self.directed = directed
         self.friction_surf = friction_surf
         self.auto_sync = auto_sync
 
@@ -164,7 +286,7 @@ class GraphCalcs:
             Graph generated from the current network nodes and edges.
 
         """
-        self._graph = self.network.to_graph(directed=self.directed)
+        self._graph = self.network.to_graph(directed=True)
         return self._graph
 
     @property
@@ -174,7 +296,7 @@ class GraphCalcs:
             return self.build_graph()
         return self._graph
 
-    def full_reset(self):
+    def reset_graph(self):
         """Clear all graph and cache state
 
         Notes
@@ -209,7 +331,7 @@ class GraphCalcs:
         """Link connected components into a single graph
 
         For each component, the method connects the nearest node in that
-        component to a node in another component, up to a distance threshold.
+        component to a node in another component, optionally up to a distance threshold.
 
         Parameters
         ----------
@@ -370,9 +492,9 @@ class GraphCalcs:
         for edge in pot_edges:
             source_vx = self.graph.vs[edge.source]
             target_vx = self.graph.vs[edge.target]
-            if source_vx["ci_type"] == edge_attrs["ci_type"]:
+            if source_vx[CI_TYPE_COL] == edge_attrs[CI_TYPE_COL]:
                 source, target = edge.source, edge.target
-            elif target_vx["ci_type"] == edge_attrs["ci_type"]:
+            elif target_vx[CI_TYPE_COL] == edge_attrs[CI_TYPE_COL]:
                 source, target = edge.target, edge.source
             else:
                 raise ValueError("Edge does not connect correct ci_types!")
@@ -648,8 +770,8 @@ class GraphCalcs:
         else:
             LOGGER.info(
                 "No vertices found matching source %s or target %s; no links created.",
-                source_attrs["ci_type"],
-                target_attrs["ci_type"],
+                source_attrs[CI_TYPE_COL],
+                target_attrs[CI_TYPE_COL],
             )
 
         if self.auto_sync:
@@ -1004,23 +1126,28 @@ class GraphCalcs:
         via_attrs : dict
             Via edge filters.
         link_attrs : dict
-            Attributes assigned to new dependency edges.
-            If ``ci_type`` is not specified, it defaults to
+            Attributes assigned to new dependency edges. The attribute
+            ``link_condition`` is set to ``link_condition``, so that links
+            made with different methods for the same source and target can be
+            told apart. If ``ci_type`` is not specified, it defaults to
             ``"dependency_{source}_{target}"``. The cascade only recognises
             dependency edges under this name: edges created with another
             ``ci_type`` are ignored by it (a warning is logged).
         link_condition : str
             Linking method, exactly one of:
 
-            - ``"distance"``: shortest path along the via edges shorter than
-              ``dist_thresh``
+            - ``"distance"``: the ``k`` closest sources in a straight line,
+              within ``dist_thresh``; ``via_attrs`` is not used
+            - ``"distance_via"``: shortest path along the via edges shorter
+              than ``dist_thresh``
             - ``"duration"``: travel duration on the friction surface shorter
               than ``dur_thresh``
             - ``"edgecond"``: an existing edge connects source and target
         dist_thresh : float
-            Maximum distance in meters. Path length for ``"distance"``;
-            straight-line pre-selection of candidates for ``"duration"``. Not
-            used for ``"edgecond"``.
+            Maximum distance in meters. Straight-line distance for
+            ``"distance"``; path length for ``"distance_via"``; straight-line
+            pre-selection of candidates for ``"duration"``. Not used for
+            ``"edgecond"``.
         dur_thresh : float
             Maximum travel duration in minutes. Only used for ``"duration"``.
         k : int
@@ -1036,23 +1163,35 @@ class GraphCalcs:
             If ``link_condition`` is not one of the values above.
         """
         dependency_name = _dependency_name(
-            source_attrs["ci_type"], target_attrs["ci_type"]
+            source_attrs[CI_TYPE_COL], target_attrs[CI_TYPE_COL]
         )
-        if "ci_type" not in link_attrs:
-            link_attrs["ci_type"] = dependency_name
+        if CI_TYPE_COL not in link_attrs:
+            link_attrs[CI_TYPE_COL] = dependency_name
             LOGGER.info(
                 "No ci_type specified for links; defaulting to %s",
-                link_attrs["ci_type"],
+                link_attrs[CI_TYPE_COL],
             )
         # "new_" + name is used internally for temporary edges during rerouting
-        elif link_attrs["ci_type"] not in (dependency_name, "new_" + dependency_name):
+        elif link_attrs[CI_TYPE_COL] not in (dependency_name, "new_" + dependency_name):
             LOGGER.warning(
                 "Links are named %s instead of %s: they will be ignored in the"
                 " cascade (capacity propagation, access checks and rerouting).",
-                link_attrs["ci_type"],
+                link_attrs[CI_TYPE_COL],
                 dependency_name,
             )
-        if link_condition == "distance":
+        # tag the links with their method, so that dependencies modelled with
+        # several methods (several rows per source-target pair) can be told apart
+        link_attrs[LINK_CONDITION_COL] = link_condition
+        if link_condition == LINK_DISTANCE:
+            self.link_vertices_closest_k(
+                source_attrs=source_attrs,
+                target_attrs=target_attrs,
+                dist_thresh=dist_thresh,
+                k=k,
+                link_attrs=link_attrs,
+                bidir=bidir_link,
+            )
+        elif link_condition == LINK_DISTANCE_VIA:
             self.link_vertices_shortest_paths(
                 source_attrs=source_attrs,
                 target_attrs=target_attrs,
@@ -1062,7 +1201,7 @@ class GraphCalcs:
                 k=k,
                 bidir=bidir_link,
             )
-        elif link_condition == "duration":
+        elif link_condition == LINK_DURATION:
             self.link_vertices_friction_surf(
                 source_attrs=source_attrs,
                 target_attrs=target_attrs,
@@ -1072,7 +1211,7 @@ class GraphCalcs:
                 k=k,
                 bidir=bidir_link,
             )
-        elif link_condition == "edgecond":
+        elif link_condition == LINK_EDGECOND:
             self.link_vertices_edgecond(
                 target_attrs=target_attrs,
                 edge_attrs=source_attrs,
@@ -1096,7 +1235,9 @@ class GraphCalcs:
         fail (functional dependencies) or lose their supply (enduser
         dependencies). Other edges between source and target nodes, e.g.
         physical links, are ignored, so the result does not depend on the
-        direction in which such edges are stored.
+        direction in which such edges are stored. A source linked to a target
+        by several dependency edges (several link conditions for the same
+        dependency) counts once.
 
         Parameters
         ----------
@@ -1117,13 +1258,13 @@ class GraphCalcs:
         no capacity.
         """
         dependency_name = _dependency_name(source, target)
-        ci_types = np.array(self.graph.vs["ci_type"])
+        ci_types = np.array(self.graph.vs[CI_TYPE_COL])
         target_graph_ids = np.where(ci_types == target)[0].tolist()
 
         # capacity provided by each vertex: func_tot * capacity
-        func_capa = np.array(self.graph.vs["func_tot"], dtype=float) * np.array(
-            self.graph.vs[f"capacity_{source}_{target}"], dtype=float
-        )
+        func_capa = np.array(
+            self.graph.vs[TOTAL_FUNC_STATE_COL], dtype=float
+        ) * np.array(self.graph.vs[f"capacity_{source}_{target}"], dtype=float)
 
         # dependency edges directed from a source to a target vertex
         dep_edges = self.graph.es.select(ci_type=dependency_name)
@@ -1131,7 +1272,12 @@ class GraphCalcs:
         edge_targets = np.array([edge.target for edge in dep_edges], dtype=int)
         valid = (ci_types[edge_sources] == source) & (ci_types[edge_targets] == target)
         edge_sources, edge_targets = edge_sources[valid], edge_targets[valid]
-        if len(edge_sources) == 0:
+        if len(edge_sources) > 0:
+            # a source linked to the same target by several methods (several
+            # dependency rows) counts once
+            pairs = np.unique(np.stack([edge_sources, edge_targets], axis=1), axis=0)
+            edge_sources, edge_targets = pairs[:, 0], pairs[:, 1]
+        else:
             LOGGER.warning(
                 "No %s edges found: no capacity is propagated from %s to %s. "
                 "Make sure dependency edges have been created beforehand.",
@@ -1150,7 +1296,7 @@ class GraphCalcs:
         supply_attr = f"actual_supply_{source}_{target}"
         access_attr = f"access_state_{source}_{target}"
 
-        if type_I == "enduser":
+        if type_I == ENDUSER_TYPE:
             # Read previous supply in batch
             prev_supply = np.array(
                 self.graph.vs[target_graph_ids][supply_attr], dtype=float
@@ -1172,10 +1318,10 @@ class GraphCalcs:
         else:
             # For functional dependencies: func_tot = min(capa_suff, orig_func)
             orig_func = np.array(
-                self.graph.vs[target_graph_ids]["func_tot"], dtype=float
+                self.graph.vs[target_graph_ids][TOTAL_FUNC_STATE_COL], dtype=float
             )
             new_func = np.minimum(target_capa_suff, orig_func)
-            self.graph.vs[target_graph_ids]["func_tot"] = new_func.tolist()
+            self.graph.vs[target_graph_ids][TOTAL_FUNC_STATE_COL] = new_func.tolist()
 
     def funcstates_sum(self):
         """Sum functional states across vertices and edges
@@ -1186,8 +1332,8 @@ class GraphCalcs:
             ``(sum_vertices, sum_edges)`` of ``func_tot``.
         """
         return (
-            sum(self.graph.vs.get_attribute_values("func_tot")),
-            sum(self.graph.es.get_attribute_values("func_tot")),
+            sum(self.graph.vs.get_attribute_values(TOTAL_FUNC_STATE_COL)),
+            sum(self.graph.es.get_attribute_values(TOTAL_FUNC_STATE_COL)),
         )
 
     def update_internal_dependencies(self, p_source, p_sink, source_var, demand_var):
@@ -1206,7 +1352,7 @@ class GraphCalcs:
         """
 
         # specifically for roads: if edge is dysfunctional, render its target vertex dysfunctional
-        if {"road"}.issubset(set(self.graph.vs["ci_type"])):
+        if {"road"}.issubset(set(self.graph.vs[CI_TYPE_COL])):
             LOGGER.info("Updating roads")
             sources_targets_dys = [
                 [edge.source, edge.target]
@@ -1216,11 +1362,11 @@ class GraphCalcs:
                 np.array(sources_targets_dys).flatten().tolist()
             )  # flatten array
             self.graph.vs.select(sources_targets_dys).select(ci_type="road")[
-                "func_tot"
+                TOTAL_FUNC_STATE_COL
             ] = 0
 
         # specifically for powerlines: check power clusters
-        if {p_source, p_sink}.issubset(set(self.graph.vs["ci_type"])):
+        if {p_source, p_sink}.issubset(set(self.graph.vs[CI_TYPE_COL])):
             raise NotImplementedError("Power cluster algorithm not yet implemented.")
 
             LOGGER.info("Updating power clusters")
@@ -1233,7 +1379,7 @@ class GraphCalcs:
             eids = self.graph.get_eids(
                 pairs=reverse_edges, path=None, directed=True, error=True
             )
-            self.graph.es[eids]["func_tot"] = 0
+            self.graph.es[eids][TOTAL_FUNC_STATE_COL] = 0
             LOGGER.info(
                 "Using updated power line algorithm: dysfunc edges before: \
                   %i, after: %i",
@@ -1258,18 +1404,25 @@ class GraphCalcs:
         ----------
         df_dependencies : pd.DataFrame
             Dependency table. Only rows with ``type_I == 'functional'`` are used.
+            Several rows for the same source and target (several link
+            conditions) are handled together: the target receives the capacity
+            of all its linked sources, each counted once.
         """
 
-        for __, row in df_dependencies[
-            df_dependencies["type_I"] == "functional"
-        ].iterrows():
-
-            if row.access_cnstr:
+        for rows in _dependency_groups(df_dependencies, FUNCTIONAL_TYPE):
+            row = rows[0]
+            if any(
+                r.get(LINK_CONDITION_COL) in LINK_CONDITIONS_RECHECKED for r in rows
+            ):
                 # TODO: Implement
                 LOGGER.warning(
-                    "Road access condition for CI-CI deps not yet implemented"
+                    "Paths of functional dependencies are not checked again after "
+                    "a disruption (%s -> %s): only the state of the sources counts.",
+                    row.source,
+                    row.target,
                 )
 
+            # one propagation per pair, over the links of all its rows
             self._propagate_check_fail(
                 row.source, row.target, row.type_I, row.thresh_func
             )
@@ -1281,7 +1434,7 @@ class GraphCalcs:
         self,
         df_dependencies,
         friction_surf,
-        access_check_method="routing",
+        recheck_paths=True,
         rerouting=True,
     ):
         """Update end-user dependencies for the cascade
@@ -1292,42 +1445,55 @@ class GraphCalcs:
             Dependency table. Only rows with ``type_I == 'enduser'`` are used.
         friction_surf : object or None
             Friction surface used for routing when applicable.
-        access_check_method : str, optional
-            Method to check access, either ``"routing"`` (paths along the via
-            links are re-checked) or ``"propagation"`` (capacity is propagated
-            along the dependency edges, via links are ignored).
-            Default is ``"routing"``.
+        recheck_paths : bool, optional
+            If ``True``, the paths of ``"distance_via"`` dependencies are
+            checked again along functional via links, and targets of
+            dependencies that can be rerouted (see ``rerouting``) are linked
+            again to functional sources; the other dependencies keep their
+            links and only propagate their sources' capacity. If ``False``,
+            all dependencies keep their links and only propagate capacity (no
+            path check, no rerouting). Default is
+            ``True``.
         rerouting : bool, optional
-            Whether to allow rerouting to alternative sources. Default is ``True``.
+            Whether targets can switch to another functional source
+            (``recheck_paths=True`` only). Applies to the rows
+            whose optional ``reroute`` column is ``True`` (the default); rows
+            with ``reroute=False`` (e.g. power supply, wired to its line)
+            keep their links. ``False`` keeps the links of all rows. Default
+            is ``True``.
 
-        Raises
-        ------
-        ValueError
-            If ``access_check_method`` is not ``"routing"`` or ``"propagation"``.
+        Notes
+        -----
+        Rows with the same source and target (one dependency modelled with
+        several link conditions) are handled together: a target has access if
+        any of the rows gives it access. A pair is checked by routing if any
+        of its rows is ``"distance_via"`` or can be rerouted; otherwise all
+        its links are kept and capacity is propagated.
+
+        Targets that are linked again get a supply of 1 or 0 depending on
+        whether they reach a functional source; source capacities below 1
+        only affect dependencies that keep their links.
         """
 
-        for __, row in df_dependencies[
-            df_dependencies["type_I"] == "enduser"
-        ].iterrows():
-
-            if access_check_method == "routing":
-                self._check_access(row, friction_surf, rerouting=rerouting)
-            elif access_check_method == "propagation":
-                if row.access_cnstr:
-                    LOGGER.warning(
-                        "Propagation method does not account for via-link "
-                        "access constraints (access_cnstr=True) for "
-                        "%s->%s. Road disruptions between "
-                        "source and target will not be detected. "
-                        'Use access_check_method="routing" for accurate results.',
+        for rows in _dependency_groups(df_dependencies, ENDUSER_TYPE):
+            row = rows[0]
+            recheck = any(
+                r[LINK_CONDITION_COL] in LINK_CONDITIONS_RECHECKED for r in rows
+            )
+            reroute = rerouting and any(_reroute_row(r) for r in rows)
+            if recheck_paths and (recheck or reroute):
+                self._check_access(rows, friction_surf, rerouting=rerouting)
+            else:
+                if recheck:
+                    LOGGER.info(
+                        "recheck_paths=False: paths from %s to %s "
+                        "are not checked again, only the state of the sources.",
                         row.source,
                         row.target,
                     )
                 self._propagate_check_fail(
                     row.source, row.target, row.type_I, row.thresh_func
                 )
-            else:
-                raise ValueError("Invalid access check method specified!")
 
         if self.auto_sync:
             self.sync()
@@ -1343,16 +1509,59 @@ class GraphCalcs:
         Returns
         -------
         tuple
-            ``(es_access_base, ppl_former_access, ppl_former_access_source_failed)``.
+            ``(es_access_base, ppl_former_access, ppl_former_access_source_failed)``:
+            the dependency edges, the targets that had a link, and the targets
+            all of whose linked sources have failed.
         """
         es_access_base = self.graph.es.select(ci_type=dependency_name)
         ppl_former_access = [edge.target for edge in es_access_base]
+        # a target keeps a working source if any of its sources is functional
+        has_functional_source = {}
+        for edge in es_access_base:
+            functional = self.graph.vs[edge.source][TOTAL_FUNC_STATE_COL] >= 1
+            has_functional_source[edge.target] = (
+                has_functional_source.get(edge.target, False) or functional
+            )
         ppl_former_access_source_failed = [
-            edge.target
-            for edge in es_access_base
-            if self.graph.vs[edge.source]["func_tot"] < 1
+            target
+            for target, functional in has_functional_source.items()
+            if not functional
         ]
         return es_access_base, ppl_former_access, ppl_former_access_source_failed
+
+    @staticmethod
+    def _edge_link_condition(edge):
+        """``link_condition`` of a dependency edge, or ``None`` if untagged"""
+        value = edge.attributes().get(LINK_CONDITION_COL)
+        if value is None or (isinstance(value, float) and np.isnan(value)):
+            return None
+        return value
+
+    def _row_dependency_edges(self, row, dependency_name):
+        """Dependency edges created by one row of the dependency table
+
+        Edges are matched by their ``link_condition`` tag. Untagged edges
+        (e.g. from a network saved before links were tagged) are attributed to
+        the row as well; ``_check_access`` makes sure this only happens when
+        the pair has a single row.
+
+        Parameters
+        ----------
+        row : pd.Series
+            Dependency row.
+        dependency_name : str
+            Name of the dependency edges of the row's source-target pair.
+
+        Returns
+        -------
+        list of igraph.Edge
+        """
+        condition = row[LINK_CONDITION_COL]
+        return [
+            edge
+            for edge in self.graph.es.select(ci_type=dependency_name)
+            if self._edge_link_condition(edge) in (condition, None)
+        ]
 
     def _recompute_dependencies_with_rerouting(self, row, dependency_name):
         """Recompute dependencies with rerouting allowed
@@ -1371,58 +1580,58 @@ class GraphCalcs:
             rerouting, and endusers that would have access if all via links
             were functional.
         """
-        # Delete existing dependencies to recompute from scratch
-        self.graph.delete_edges(ci_type=dependency_name)
+        # Delete the row's existing links to recompute them from scratch (the
+        # links of other rows of the same pair are kept)
+        self.graph.delete_edges(
+            [edge.index for edge in self._row_dependency_edges(row, dependency_name)]
+        )
 
-        # If access_cnstr is False, compute dependencies without requiring functional via edges
-        via_attrs_dict = {"ci_type": row["via_link"]}
-        if row.access_cnstr:
-            via_attrs_dict["func_tot"] = 1
-
+        recheck = row[LINK_CONDITION_COL] in LINK_CONDITIONS_RECHECKED
+        dist_thresh, dur_thresh = _link_thresholds(row)
         self.calc_dependencies(
-            source_attrs={"ci_type": row["source"], "func_tot": 1},
-            target_attrs={"ci_type": row["target"]},
-            via_attrs=via_attrs_dict,
-            link_attrs={"ci_type": dependency_name},
+            source_attrs={CI_TYPE_COL: row["source"], TOTAL_FUNC_STATE_COL: 1},
+            target_attrs={CI_TYPE_COL: row["target"]},
+            # paths may only use functional via edges (only used by
+            # "distance_via", the other link conditions ignore via_attrs)
+            via_attrs={CI_TYPE_COL: row["via_link"], TOTAL_FUNC_STATE_COL: 1},
+            link_attrs={CI_TYPE_COL: dependency_name},
             link_condition=row["link_condition"],
-            dist_thresh=row["thresh_dist"],
-            dur_thresh=row["thresh_dur"],
+            dist_thresh=dist_thresh,
+            dur_thresh=dur_thresh,
             k=row["n_links"],
             bidir_link=False,  # dependencies are directed
         )
 
-        # Check if could have access if links were not broken
-        if row.access_cnstr:
-            # Compute dependencies without requiring functional via edges to identify
-            # people who could have access if via links were functional
-            self.calc_dependencies(
-                source_attrs={"ci_type": row["source"], "func_tot": 1},
-                target_attrs={"ci_type": row["target"]},
-                via_attrs={"ci_type": row["via_link"]},  # No func_tot requirement
-                link_attrs={"ci_type": "new_" + dependency_name},
-                link_condition=row["link_condition"],
-                dist_thresh=row["thresh_dist"],
-                dur_thresh=row["thresh_dur"],
-                k=row["n_links"],
-                bidir_link=False,  # dependencies are directed
-            )
+        # Targets linked to a functional source by this row
+        ppl_new_access = [
+            edge.target for edge in self._row_dependency_edges(row, dependency_name)
+        ]
 
-            # People having access regardless of the state of the via link
-            ppl_access_all_via = [
-                edge.target
-                for edge in self.graph.es.select(ci_type="new_" + dependency_name)
-            ]
-            # Delete temporary edges
-            self.graph.delete_edges(ci_type="new_" + dependency_name)
-        else:
-            ppl_access_all_via = []
+        if not recheck:
+            # no via network: nothing more to reach if via links were functional
+            return ppl_new_access, ppl_new_access
 
-        # Re-query after all edge deletions to get fresh edge objects
-        es_access_new = self.graph.es.select(ci_type=dependency_name)
-        ppl_new_access = [edge.target for edge in es_access_new]
+        # Targets that could have access if all via links were functional:
+        # same links, without requiring functional via edges
+        self.calc_dependencies(
+            source_attrs={CI_TYPE_COL: row["source"], TOTAL_FUNC_STATE_COL: 1},
+            target_attrs={CI_TYPE_COL: row["target"]},
+            via_attrs={CI_TYPE_COL: row["via_link"]},  # No func_tot requirement
+            link_attrs={CI_TYPE_COL: "new_" + dependency_name},
+            link_condition=row["link_condition"],
+            dist_thresh=dist_thresh,
+            dur_thresh=dur_thresh,
+            k=row["n_links"],
+            bidir_link=False,  # dependencies are directed
+        )
 
-        if not row.access_cnstr:
-            ppl_access_all_via = ppl_new_access
+        # People having access regardless of the state of the via link
+        ppl_access_all_via = [
+            edge.target
+            for edge in self.graph.es.select(ci_type="new_" + dependency_name)
+        ]
+        # Delete temporary edges
+        self.graph.delete_edges(ci_type="new_" + dependency_name)
 
         return ppl_new_access, ppl_access_all_via
 
@@ -1464,7 +1673,7 @@ class GraphCalcs:
                         mode="all",  # Treat as undirected for connectivity check
                     )
                     # If path exists and is within threshold, keep the edge
-                    if dist[0][0] < row["thresh_dist"]:
+                    if dist[0][0] < row[LINK_THRESH_COL]:
                         pairs_to_keep.append((source, target))
                 except (IndexError, ValueError):
                     # No path exists, edge should be removed
@@ -1496,59 +1705,52 @@ class GraphCalcs:
 
         # Extract all data from edge objects BEFORE any deletions,
         # because igraph invalidates all edge objects when edges are deleted.
-        func_source_pairs = []
+        # Edges of functional sources (as (source, target, edge index)) and
+        # edges of failed sources
+        func_source_edges = []
         failed_edge_indices = []
         for edge in es_access_base:
-            src, tgt = edge.source, edge.target
-            if self.graph.vs[src]["func_tot"] >= 1:
-                func_source_pairs.append((src, tgt))
+            if self.graph.vs[edge.source][TOTAL_FUNC_STATE_COL] >= 1:
+                func_source_edges.append((edge.source, edge.target, edge.index))
             else:
                 failed_edge_indices.append(edge.index)
 
         # People having access regardless of the state of the via link
-        ppl_access_all_via = [tgt for _, tgt in func_source_pairs]
+        ppl_access_all_via = [tgt for _, tgt, _ in func_source_edges]
 
-        # Remove dependency edges from failed sources (they can't provide access)
-        if failed_edge_indices:
-            self.graph.delete_edges(failed_edge_indices)
+        # Dependency edges from failed sources can't provide access
+        edges_to_remove = list(failed_edge_indices)
 
-        if row.access_cnstr:
-            # Need to check if via edges used in former dependencies have failed
-            # Keep edges where source is functional and path through functional via edges exists
-
-            if len(func_source_pairs) > 0:
-                # create subgraph
-                subgraph = self._create_subgraph(
-                    source_attrs={"ci_type": row["source"], "func_tot": 1},
-                    target_attrs={"ci_type": row["target"]},
-                    via_attrs={"ci_type": row["via_link"], "func_tot": 1},
+        # Keep the edges whose source is functional and whose path along
+        # functional via edges still exists
+        recheck = row[LINK_CONDITION_COL] in LINK_CONDITIONS_RECHECKED
+        if recheck and len(func_source_edges) > 0:
+            subgraph = self._create_subgraph(
+                source_attrs={CI_TYPE_COL: row["source"], TOTAL_FUNC_STATE_COL: 1},
+                target_attrs={CI_TYPE_COL: row["target"]},
+                via_attrs={CI_TYPE_COL: row["via_link"], TOTAL_FUNC_STATE_COL: 1},
+            )
+            pairs_to_keep = set(
+                self._validate_dependency_paths(
+                    [(src, tgt) for src, tgt, _ in func_source_edges], row, subgraph
                 )
+            )
+            # remove by edge index: another row of the same pair may link the
+            # same source and target with another edge, which must be kept
+            edges_to_remove += [
+                eid
+                for src, tgt, eid in func_source_edges
+                if (src, tgt) not in pairs_to_keep
+            ]
 
-                # Check which former dependency edges still have valid paths
-                pairs_to_keep = self._validate_dependency_paths(
-                    func_source_pairs, row, subgraph
-                )
-                pairs_to_keep_set = set(pairs_to_keep)
+        # delete all at once, as deleting edges changes the edge indices
+        if edges_to_remove:
+            self.graph.delete_edges(edges_to_remove)
 
-                # Find and delete dependency edges that no longer have valid paths
-                pairs_to_remove = [
-                    pair for pair in func_source_pairs if pair not in pairs_to_keep_set
-                ]
-                if pairs_to_remove:
-                    # Find current edge indices by source-target lookup
-                    eids_to_remove = self.graph.get_eids(
-                        pairs=pairs_to_remove, directed=True, error=False
-                    )
-                    eids_to_remove = [eid for eid in eids_to_remove if eid >= 0]
-                    if eids_to_remove:
-                        self.graph.delete_edges(eids_to_remove)
-
-            # Get updated list of access edges after validation
-            es_access_new = self.graph.es.select(ci_type=dependency_name)
-            ppl_new_access = [edge.target for edge in es_access_new]
-        else:
-            # No access constraints, so no need to check via edges
-            ppl_new_access = ppl_access_all_via
+        # Get updated list of access edges after validation
+        ppl_new_access = [
+            edge.target for edge in self._row_dependency_edges(row, dependency_name)
+        ]
 
         return ppl_new_access, ppl_access_all_via
 
@@ -1647,41 +1849,80 @@ class GraphCalcs:
         if self.auto_sync:
             self.sync()
 
-    def _check_access(self, row, friction_surf, rerouting=True, initial=False):
+    def _check_access(self, rows, friction_surf, rerouting=True):
         """Check and update access states for end-user dependencies
+
+        Used for dependencies whose ``link_condition`` is in
+        ``LINK_CONDITIONS_RECHECKED`` (``"distance_via"``), and for
+        dependencies whose targets can switch to another source
+        (``rerouting``). For ``"distance_via"``, the path from each target to
+        its source along functional ``via_link`` edges is checked again. Rows
+        that can be rerouted (``rerouting`` and their ``reroute`` column) are
+        linked again to functional sources; the other rows keep the links to
+        functional sources.
+
+        Several rows for the same source and target (one dependency modelled
+        with several link conditions) are checked together: each row updates
+        its own links, and a target has access if any row gives it access.
 
         Parameters
         ----------
-        row : pd.Series
-            Dependency configuration row containing source, target, and via settings.
+        rows : pd.Series or list of pd.Series
+            Dependency row, or all rows of one source-target pair.
         friction_surf : object or None
             Friction surface for duration-based routing. Currently not used.
         rerouting : bool, optional
-            Whether to allow rerouting to alternative sources. Default is ``True``.
-        initial : bool, optional
-            Whether this is an initial cascade. Currently not used.
-            Default is ``False``.
+            Whether to allow rerouting to alternative sources, for the rows
+            whose ``reroute`` column is not ``False``. Default is ``True``.
+
+        Raises
+        ------
+        ValueError
+            If a pair has several rows but some of its dependency links have
+            no ``link_condition`` tag (links created before links were tagged:
+            run ``setup_dependencies`` again).
         """
+        if isinstance(rows, pd.Series):
+            rows = [rows]
+        row = rows[0]
         dependency_name = _dependency_name(row.source, row.target)
 
-        # Get former access information
-        es_access_base, ppl_former_access, ppl_former_access_source_failed = (
+        if len(rows) > 1 and any(
+            self._edge_link_condition(edge) is None
+            for edge in self.graph.es.select(ci_type=dependency_name)
+        ):
+            raise ValueError(
+                f"Some {dependency_name} links have no '{LINK_CONDITION_COL}' "
+                "attribute, so they cannot be assigned to one of the dependency "
+                "rows of this pair. Create the dependency links again "
+                "(setup_dependencies)."
+            )
+
+        # Former access, over the links of all rows of the pair
+        __, ppl_former_access, ppl_former_access_source_failed = (
             self._get_former_access_info(dependency_name)
         )
 
-        # Recheck access based on rerouting setting
-        if rerouting:
-            ppl_new_access, ppl_access_all_via = (
-                self._recompute_dependencies_with_rerouting(row, dependency_name)
-            )
-        else:
-            ppl_new_access, ppl_access_all_via = (
-                self._validate_dependencies_without_rerouting(
-                    row, dependency_name, es_access_base
+        # Each row updates its own links
+        ppl_access_all_via = []
+        for row_i in rows:
+            if rerouting and _reroute_row(row_i):
+                __, row_all_via = self._recompute_dependencies_with_rerouting(
+                    row_i, dependency_name
                 )
-            )
+            else:
+                __, row_all_via = self._validate_dependencies_without_rerouting(
+                    row_i,
+                    dependency_name,
+                    self._row_dependency_edges(row_i, dependency_name),
+                )
+            ppl_access_all_via += row_all_via
 
-        # Mark access states and supply
+        # A target has access if any row links it to a functional source
+        ppl_new_access = [
+            edge.target for edge in self.graph.es.select(ci_type=dependency_name)
+        ]
+
         self._mark_access_states_and_supply(
             row,
             ppl_former_access,
@@ -1731,7 +1972,9 @@ class GraphCalcs:
         """
         es_check = self.graph.es.select(ci_type=_dependency_name(source_ci, target_ci))
 
-        bools_check = [self.graph.vs[edge.source]["func_tot"] > 0 for edge in es_check]
+        bools_check = [
+            self.graph.vs[edge.source][TOTAL_FUNC_STATE_COL] > 0 for edge in es_check
+        ]
 
         es_check = [
             edge for edge, bool_check in zip(es_check, bools_check) if bool_check
@@ -1765,7 +2008,7 @@ class GraphCalcs:
                 int(v): int(k) for k, v in subgraph_graph_vsdict.items()
             }
             subgraph.delete_edges(subgraph.es.select(func_tot_lt=1))
-            wrong_edges = set(subgraph.es["ci_type"]).difference({via_ci})
+            wrong_edges = set(subgraph.es[CI_TYPE_COL]).difference({via_ci})
             subgraph.delete_edges(subgraph.es.select(ci_type_in=wrong_edges))
 
             for ix, source, target, bool_f in zip(

@@ -47,7 +47,7 @@ def make_enduser_dependencies(graph_calcs, dep_table):
             via_attrs={"ci_type": "road"},
             link_attrs={"ci_type": f"dependency_{row.source}_{row.target}"},
             link_condition=row.link_condition,
-            dist_thresh=row.thresh_dist,
+            dist_thresh=row.link_thresh,
             dur_thresh=np.inf,
             k=1,
             bidir_link=row.bidir_link,
@@ -64,8 +64,9 @@ def test_graph_calcs_init(network_with_ci_types):
     gc = GraphCalcs(network=network_with_ci_types)
 
     assert gc.network is network_with_ci_types
-    assert gc.directed is True
     assert gc._graph is None
+    # the graph is built on first access and is always directed
+    assert gc.graph.is_directed()
 
 
 def test_graph_calcs_build_graph(graph_calcs):
@@ -87,12 +88,12 @@ def test_graph_calcs_graph_property_lazy_load(graph_calcs):
     assert isinstance(graph, ig.Graph)
 
 
-def test_graph_calcs_full_reset(graph_calcs):
+def test_graph_calcs_reset_graph(graph_calcs):
     """Test invalidating cached graph"""
     _ = graph_calcs.graph  # Load graph
     assert graph_calcs._graph is not None
 
-    graph_calcs.full_reset()
+    graph_calcs.reset_graph()
 
     assert graph_calcs._graph is None
 
@@ -1322,7 +1323,7 @@ def test_calc_dependencies_distance(graph_calcs):
         target_attrs={"ci_type": "people"},
         via_attrs={"ci_type": "road"},
         link_attrs={"ci_type": "dep_link"},
-        link_condition="distance",
+        link_condition="distance_via",
         dist_thresh=1e7,
         dur_thresh=np.inf,
         k=1,
@@ -1395,7 +1396,7 @@ def test_calc_dependencies_distance_via_fail(graph_calcs_with_edge_ci_fail):
         target_attrs={"ci_type": "people"},
         via_attrs={"ci_type": "road", "func_tot": 1},
         link_attrs={"ci_type": "dep_link"},
-        link_condition="distance",
+        link_condition="distance_via",
         dist_thresh=1e7,
         dur_thresh=np.inf,
         k=1,
@@ -1471,9 +1472,9 @@ def test_check_access_basic_undisrupted(graph_calcs, dependency_table):
     graph_calcs.network.initialize_supply(dependency_table)
     graph_calcs.build_graph()
 
-    # Get first dependency row (road -> people)
+    # _check_access is used for the "distance_via" rows only (healthcare -> people)
     for _, row in dependency_table.loc[
-        dependency_table["target"] == "people"
+        dependency_table["link_condition"] == "distance_via"
     ].iterrows():
         graph_calcs.calc_dependencies(
             source_attrs={"ci_type": row.source},
@@ -1481,7 +1482,7 @@ def test_check_access_basic_undisrupted(graph_calcs, dependency_table):
             via_attrs={"ci_type": "road"},
             link_attrs={"ci_type": f"dependency_{row.source}_{row.target}"},
             link_condition=row["link_condition"],
-            dist_thresh=row["thresh_dist"],
+            dist_thresh=row["link_thresh"],
             dur_thresh=np.inf,
             k=1,
             bidir_link=row["bidir_link"],
@@ -1516,7 +1517,7 @@ def test_check_access_with_rerouting_undisrupted(graph_calcs, dependency_table):
             via_attrs={"ci_type": "road"},
             link_attrs={"ci_type": f"dependency_{row.source}_{row.target}"},
             link_condition=row["link_condition"],
-            dist_thresh=row["thresh_dist"],
+            dist_thresh=row["link_thresh"],
             dur_thresh=np.inf,
             k=1,
             bidir_link=row["bidir_link"],
@@ -1552,7 +1553,7 @@ def test_check_access_with_rerouting_failed_source(
         via_attrs={"ci_type": "road"},
         link_attrs={"ci_type": f"dependency_{row.source}_{row.target}"},
         link_condition=row["link_condition"],
-        dist_thresh=row["thresh_dist"],
+        dist_thresh=row["link_thresh"],
         dur_thresh=np.inf,
         k=1,
         bidir_link=row["bidir_link"],
@@ -1590,7 +1591,7 @@ def test_check_access_with_rerouting_via_disrupted(
         via_attrs={"ci_type": "road"},
         link_attrs={"ci_type": f"dependency_{row.source}_{row.target}"},
         link_condition=row["link_condition"],
-        dist_thresh=row["thresh_dist"],
+        dist_thresh=row["link_thresh"],
         dur_thresh=np.inf,
         k=1,
         bidir_link=row["bidir_link"],
@@ -1628,7 +1629,7 @@ def test_check_access_with_rerouting_new_source(
         via_attrs={"ci_type": "road"},
         link_attrs={"ci_type": f"dependency_{row.source}_{row.target}"},
         link_condition=row["link_condition"],
-        dist_thresh=row["thresh_dist"],
+        dist_thresh=row["link_thresh"],
         dur_thresh=np.inf,
         k=1,
         bidir_link=row["bidir_link"],
@@ -1667,7 +1668,7 @@ def test_check_access_without_rerouting_via_disrupted(
         via_attrs={"ci_type": "road"},
         link_attrs={"ci_type": f"dependency_{row.source}_{row.target}"},
         link_condition=row["link_condition"],
-        dist_thresh=row["thresh_dist"],
+        dist_thresh=row["link_thresh"],
         dur_thresh=np.inf,
         k=1,
         bidir_link=row["bidir_link"],
@@ -1705,7 +1706,7 @@ def test_check_access_without_rerouting_failed_source(
         via_attrs={"ci_type": "road"},
         link_attrs={"ci_type": f"dependency_{row.source}_{row.target}"},
         link_condition=row["link_condition"],
-        dist_thresh=row["thresh_dist"],
+        dist_thresh=row["link_thresh"],
         dur_thresh=np.inf,
         k=1,
         bidir_link=row["bidir_link"],
@@ -1728,49 +1729,6 @@ def test_check_access_without_rerouting_failed_source(
         assert node[f"actual_supply_{row.source}_{row.target}"] == 0
 
 
-def test_check_access_no_constraint(graph_calcs_with_remote_node, dependency_table):
-    """Test _check_access with access constraints disabled"""
-    graph_calcs_with_remote_node.network.initialize_funcstates()
-    graph_calcs_with_remote_node.network.initialize_capacity(dependency_table)
-    graph_calcs_with_remote_node.network.initialize_supply(dependency_table)
-    graph_calcs_with_remote_node.build_graph()
-
-    for _, row in dependency_table.loc[
-        dependency_table["target"] == "people"
-    ].iterrows():
-        graph_calcs_with_remote_node.calc_dependencies(
-            source_attrs={"ci_type": row.source},
-            target_attrs={"ci_type": row.target},
-            via_attrs={"ci_type": "road"},
-            link_attrs={"ci_type": f"dependency_{row.source}_{row.target}"},
-            link_condition=row["link_condition"],
-            dist_thresh=row["thresh_dist"],
-            dur_thresh=np.inf,
-            k=1,
-            bidir_link=row["bidir_link"],
-        )
-        # deactivate access constraints
-        row["access_cnstr"] = False
-
-        # Fail a road node to test access constraint being ignored
-        graph_calcs_with_remote_node.graph.vs.select(ci_type="road")[1]["func_tot"] = 0
-        graph_calcs_with_remote_node.graph.es.select(ci_type="road")[1]["func_tot"] = 0
-
-        # Call _check_access
-        graph_calcs_with_remote_node._check_access(
-            row, friction_surf=None, rerouting=False
-        )
-
-        # Verify access states are set on people nodes
-        people_nodes = graph_calcs_with_remote_node.graph.vs.select(ci_type="people")
-        for node in people_nodes:
-            assert f"access_state_{row.source}_{row.target}" in node.attributes()
-            assert f"actual_supply_{row.source}_{row.target}" in node.attributes()
-            assert (
-                node[f"access_state_{row.source}_{row.target}"] == "access undisrupted"
-            )
-
-
 def test_check_access_no_rerouting_constraint_all_functional(graph_calcs):
     """Test _check_access with no rerouting, access constraints, all edges functional"""
     graph_calcs.network.initialize_funcstates()
@@ -1782,7 +1740,7 @@ def test_check_access_no_rerouting_constraint_all_functional(graph_calcs):
         target_attrs={"ci_type": "people"},
         via_attrs={"ci_type": "road"},
         link_attrs={"ci_type": "dependency_healthcare_people"},
-        link_condition="distance",
+        link_condition="distance_via",
         dist_thresh=10e6,
         dur_thresh=np.inf,
         k=1,
@@ -1800,11 +1758,9 @@ def test_check_access_no_rerouting_constraint_all_functional(graph_calcs):
             "source": "healthcare",
             "target": "people",
             "via_link": "road",
-            "link_condition": "distance",
-            "thresh_dist": 10e6,
+            "link_condition": "distance_via",
+            "link_thresh": 10e6,
             "bidir_link": False,
-            "access_cnstr": True,
-            "thresh_dur": np.inf,
             "n_links": 1,
         }
     )
@@ -1829,7 +1785,7 @@ def test_check_access_no_rerouting_constraint_via_failed(graph_calcs):
         target_attrs={"ci_type": "people"},
         via_attrs={"ci_type": "road"},
         link_attrs={"ci_type": "dependency_healthcare_people"},
-        link_condition="distance",
+        link_condition="distance_via",
         dist_thresh=10e6,
         dur_thresh=np.inf,
         k=1,
@@ -1850,11 +1806,9 @@ def test_check_access_no_rerouting_constraint_via_failed(graph_calcs):
             "source": "healthcare",
             "target": "people",
             "via_link": "road",
-            "link_condition": "distance",
-            "thresh_dist": 10e6,
+            "link_condition": "distance_via",
+            "link_thresh": 10e6,
             "bidir_link": False,
-            "access_cnstr": True,
-            "thresh_dur": np.inf,
             "n_links": 1,
         }
     )
@@ -1866,56 +1820,6 @@ def test_check_access_no_rerouting_constraint_via_failed(graph_calcs):
     people_node = graph_calcs.graph.vs.select(ci_type="people")[0]
     assert people_node["access_state_healthcare_people"] == "access disrupted via"
     assert people_node["actual_supply_healthcare_people"] == 0
-
-
-def test_check_access_no_rerouting_no_constraint_via_failed(graph_calcs):
-    """Test _check_access with no rerouting, no access constraints, failed via edge"""
-    graph_calcs.network.initialize_funcstates()
-    graph_calcs.build_graph()
-
-    # Create initial dependencies
-    graph_calcs.calc_dependencies(
-        source_attrs={"ci_type": "healthcare"},
-        target_attrs={"ci_type": "people"},
-        via_attrs={"ci_type": "road"},
-        link_attrs={"ci_type": "dependency_healthcare_people"},
-        link_condition="distance",
-        dist_thresh=10e6,
-        dur_thresh=np.inf,
-        k=1,
-        bidir_link=False,
-    )
-
-    # Initialize supply
-    for v in graph_calcs.graph.vs.select(ci_type="people"):
-        v["access_state_healthcare_people"] = "no base access"
-        v["actual_supply_healthcare_people"] = 0
-
-    # Fail one via edge
-    graph_calcs.graph.es[1]["func_tot"] = 0
-
-    # Create dependency row without access constraints
-    row = pd.Series(
-        {
-            "source": "healthcare",
-            "target": "people",
-            "via_link": "road",
-            "link_condition": "distance",
-            "thresh_dist": 10e6,
-            "bidir_link": False,
-            "access_cnstr": False,
-            "thresh_dur": np.inf,
-            "n_links": 1,
-        }
-    )
-
-    # Check access with no rerouting
-    graph_calcs._check_access(row, friction_surf=None, rerouting=False)
-
-    # No access constraints, so even with failed via edge, access should be undisrupted
-    people_node = graph_calcs.graph.vs.select(ci_type="people")[0]
-    assert people_node["access_state_healthcare_people"] == "access undisrupted"
-    assert people_node["actual_supply_healthcare_people"] == 1
 
 
 def test_propagate_check_fail_people(graph_calcs):
@@ -1937,7 +1841,7 @@ def test_propagate_check_fail_people(graph_calcs):
         target_attrs={"ci_type": "people"},
         via_attrs={"ci_type": "road"},
         link_attrs={"ci_type": "dependency_road_people"},
-        link_condition="distance",
+        link_condition="distance_via",
         dist_thresh=10e6,
         dur_thresh=np.inf,
         k=1,
@@ -1978,7 +1882,7 @@ def test_propagate_check_fail_ci(graph_calcs):
         target_attrs={"ci_type": "healthcare"},
         via_attrs={"ci_type": "road"},
         link_attrs={"ci_type": "dependency_road_healthcare"},
-        link_condition="distance",
+        link_condition="distance_via",
         dist_thresh=10e6,
         dur_thresh=np.inf,
         k=1,
@@ -2018,7 +1922,7 @@ def test_propagate_check_fail_fail_ci(graph_calcs):
         target_attrs={"ci_type": "healthcare"},
         via_attrs={"ci_type": "road"},
         link_attrs={"ci_type": "dependency_road_healthcare"},
-        link_condition="distance",
+        link_condition="distance_via",
         dist_thresh=10e6,
         dur_thresh=np.inf,
         k=1,
@@ -2055,7 +1959,7 @@ def test_propagate_check_fail_fail_enduser(graph_calcs):
         target_attrs={"ci_type": "people"},
         via_attrs={"ci_type": "road"},
         link_attrs={"ci_type": "dependency_healthcare_people"},
-        link_condition="distance",
+        link_condition="distance_via",
         dist_thresh=10e6,
         dur_thresh=np.inf,
         k=1,
@@ -2168,9 +2072,8 @@ def test_update_functional_dependencies(graph_calcs):
             "type_II": ["logical"],
             "via_link": ["none"],
             "thresh_func": [1.0],
-            "thresh_dist": [np.inf],
+            "link_thresh": [np.inf],
             "bidir_link": [False],
-            "access_cnstr": [False],
         }
     )
 
@@ -2219,11 +2122,9 @@ def test_update_enduser_dependencies_routing(graph_calcs_with_source_fail):
             "source": ["road", "healthcare"],
             "target": ["people", "people"],
             "type_I": ["enduser", "enduser"],
-            "access_cnstr": [False, True],
             "via_link": ["none", "road"],
-            "link_condition": ["edgecond", "distance"],
-            "thresh_dist": [10e6, 10e6],
-            "thresh_dur": [np.inf, np.inf],
+            "link_condition": ["edgecond", "distance_via"],
+            "link_thresh": [10e6, 10e6],
             "bidir_link": [False, False],
             "thresh_func": [1.0, 1.0],
             "n_links": [1, 1],
@@ -2238,7 +2139,7 @@ def test_update_enduser_dependencies_routing(graph_calcs_with_source_fail):
         df_dependencies,
         friction_surf=None,
         rerouting=False,
-        access_check_method="routing",
+        recheck_paths=True,
     )
 
     assert people_attr(gc.graph, "access_state_road_people") == ["access undisrupted"]
@@ -2259,11 +2160,9 @@ def test_update_enduser_dependencies_propagation(graph_calcs_with_source_fail):
             "source": ["road", "healthcare"],
             "target": ["people", "people"],
             "type_I": ["enduser", "enduser"],
-            "access_cnstr": [False, True],
             "via_link": ["none", "road"],
-            "link_condition": ["edgecond", "distance"],
-            "thresh_dist": [10e6, 10e6],
-            "thresh_dur": [np.inf, np.inf],
+            "link_condition": ["edgecond", "distance_via"],
+            "link_thresh": [10e6, 10e6],
             "bidir_link": [False, False],
             "thresh_func": [1.0, 1.0],
             "n_links": [1, 1],
@@ -2280,7 +2179,7 @@ def test_update_enduser_dependencies_propagation(graph_calcs_with_source_fail):
         df_dependencies,
         friction_surf=None,
         rerouting=False,
-        access_check_method="propagation",
+        recheck_paths=False,
     )
 
     assert people_attr(gc.graph, "actual_supply_road_people") == [1]
@@ -2291,34 +2190,323 @@ def test_update_enduser_dependencies_propagation(graph_calcs_with_source_fail):
     ]
 
 
-def test_update_enduser_dependencies_unknown(graph_calcs_with_source_fail):
-    """Test updating end-user dependencies"""
-    graph_calcs_with_source_fail.build_graph()
+def test_calc_dependencies_distance_straight_line(graph_calcs):
+    """link_condition='distance' links the closest source in a straight line;
+    the via network is not used (here all roads have failed)."""
+    graph_calcs.network.initialize_funcstates()
+    graph_calcs.build_graph()
+    graph_calcs.graph.vs.select(ci_type="road")["func_tot"] = 0
+    graph_calcs.graph.es.select(ci_type="road")["func_tot"] = 0
 
-    # Create end-user dependency dataframe
+    graph_calcs.calc_dependencies(
+        source_attrs={"ci_type": "healthcare"},
+        target_attrs={"ci_type": "people"},
+        via_attrs={"ci_type": "road", "func_tot": 1},
+        link_attrs={"ci_type": "dependency_healthcare_people"},
+        link_condition="distance",
+        dist_thresh=10e6,
+        dur_thresh=np.inf,
+        k=1,
+        bidir_link=False,
+    )
+
+    dep_edges = graph_calcs.graph.es.select(ci_type="dependency_healthcare_people")
+    assert [(e.source, e.target) for e in dep_edges] == [(4, 0)]
+
+
+@pytest.mark.parametrize("recheck_paths", [True, False])
+def test_update_enduser_dependencies_keeps_links_without_via(
+    graph_calcs, recheck_paths
+):
+    """Links not made along a via network ("distance", "duration", "edgecond")
+    and not rerouted (reroute=False) are kept after a disruption: road
+    failures are ignored, only the state of the source counts."""
+    gc = graph_calcs
     df_dependencies = pd.DataFrame(
         {
-            "source": ["road", "healthcare"],
+            "source": ["healthcare"],
+            "target": ["people"],
+            "type_I": ["enduser"],
+            "via_link": [None],
+            "link_condition": ["distance"],
+            "link_thresh": [10e6],
+            "bidir_link": [False],
+            "thresh_func": [1.0],
+            "n_links": [1],
+            "reroute": [False],
+        }
+    )
+    gc.network.initialize_funcstates()
+    gc.network.initialize_capacity(df_dependencies)
+    gc.network.initialize_supply(df_dependencies)
+    make_enduser_dependencies(gc, df_dependencies)
+
+    def update():
+        gc.update_enduser_dependencies(
+            df_dependencies,
+            friction_surf=None,
+            rerouting=True,
+            recheck_paths=recheck_paths,
+        )
+
+    # base state
+    update()
+    assert people_attr(gc.graph, "access_state_healthcare_people") == [
+        "access undisrupted"
+    ]
+
+    # all roads fail: the link is kept
+    gc.graph.vs.select(ci_type="road")["func_tot"] = 0
+    gc.graph.es.select(ci_type="road")["func_tot"] = 0
+    update()
+    assert people_attr(gc.graph, "access_state_healthcare_people") == [
+        "access undisrupted"
+    ]
+    assert people_attr(gc.graph, "actual_supply_healthcare_people") == [1]
+
+    # the hospital fails: access is lost, no rerouting
+    gc.graph.vs.select(ci_type="healthcare")["func_tot"] = 0
+    update()
+    assert people_attr(gc.graph, "access_state_healthcare_people") == [
+        "access disrupted"
+    ]
+    assert people_attr(gc.graph, "actual_supply_healthcare_people") == [0]
+
+
+@pytest.mark.parametrize(
+    "reroute, rerouting, exp_state, exp_supply",
+    [
+        # the target switches to the other hospital
+        (True, True, "access new source", 1),
+        # the dependency keeps its link (e.g. power supply)
+        (False, True, "access disrupted", 0),
+        # rerouting switched off for the whole cascade
+        (True, False, "access disrupted", 0),
+    ],
+)
+def test_update_enduser_dependencies_reroute_without_via(
+    graph_calcs_with_remote_node, reroute, rerouting, exp_state, exp_supply
+):
+    """With rerouting, targets of a "distance" (straight-line) dependency are
+    linked to another functional source when theirs fails, unless the row has
+    reroute=False or rerouting is switched off for the cascade."""
+    gc = graph_calcs_with_remote_node
+    df_dependencies = pd.DataFrame(
+        {
+            "source": ["healthcare"],
+            "target": ["people"],
+            "type_I": ["enduser"],
+            "via_link": [None],
+            "link_condition": ["distance"],
+            "link_thresh": [10e6],
+            "bidir_link": [False],
+            "thresh_func": [1.0],
+            "n_links": [1],
+            "reroute": [reroute],
+        }
+    )
+    gc.network.initialize_funcstates()
+    gc.network.initialize_capacity(df_dependencies)
+    gc.network.initialize_supply(df_dependencies)
+    make_enduser_dependencies(gc, df_dependencies)
+
+    def update():
+        gc.update_enduser_dependencies(
+            df_dependencies, friction_surf=None, rerouting=rerouting
+        )
+
+    update()  # base state
+    dep_edges = gc.graph.es.select(ci_type="dependency_healthcare_people")
+    (linked_hospital,) = [e.source for e in dep_edges]
+    other_hospital = ({4, 5} - {linked_hospital}).pop()
+
+    gc.graph.vs[linked_hospital]["func_tot"] = 0
+    update()
+
+    assert people_attr(gc.graph, "access_state_healthcare_people") == [exp_state]
+    assert people_attr(gc.graph, "actual_supply_healthcare_people") == [exp_supply]
+    sources = [
+        e.source for e in gc.graph.es.select(ci_type="dependency_healthcare_people")
+    ]
+    if exp_state == "access new source":
+        assert sources == [other_hospital]
+
+
+def test_calc_dependencies_tags_link_condition(graph_calcs):
+    """Dependency links carry the link condition that created them."""
+    graph_calcs.network.initialize_funcstates()
+    graph_calcs.build_graph()
+
+    for link_condition in ("distance", "distance_via"):
+        graph_calcs.calc_dependencies(
+            source_attrs={"ci_type": "healthcare"},
+            target_attrs={"ci_type": "people"},
+            via_attrs={"ci_type": "road"},
+            link_attrs={"ci_type": "dependency_healthcare_people"},
+            link_condition=link_condition,
+            dist_thresh=10e6,
+            dur_thresh=np.inf,
+            k=1,
+            bidir_link=False,
+        )
+
+    dep_edges = graph_calcs.graph.es.select(ci_type="dependency_healthcare_people")
+    assert [(e.source, e.target, e["link_condition"]) for e in dep_edges] == [
+        (4, 0, "distance"),
+        (4, 0, "distance_via"),
+    ]
+    # other edges are not tagged
+    assert set(graph_calcs.graph.es.select(ci_type="road")["link_condition"]) == {
+        None
+    }
+
+
+@pytest.mark.parametrize("n_links", [1, 2])
+def test_propagate_check_fail_counts_source_once(graph_calcs, n_links):
+    """A source linked to a target by several dependency edges (several link
+    conditions) contributes its capacity once: 0.6 < thresh_func = 1."""
+    graph_calcs.network.initialize_funcstates()
+    graph_calcs.build_graph()
+    for link_condition in ("distance", "distance_via")[:n_links]:
+        graph_calcs.calc_dependencies(
+            source_attrs={"ci_type": "healthcare"},
+            target_attrs={"ci_type": "people"},
+            via_attrs={"ci_type": "road"},
+            link_attrs={"ci_type": "dependency_healthcare_people"},
+            link_condition=link_condition,
+            dist_thresh=10e6,
+            dur_thresh=np.inf,
+            k=1,
+            bidir_link=False,
+        )
+    graph_calcs.graph.vs["capacity_healthcare_people"] = 0
+    graph_calcs.graph.vs.select(ci_type="healthcare")["capacity_healthcare_people"] = 0.6
+    graph_calcs.graph.vs.select(ci_type="people")["capacity_healthcare_people"] = -1
+    graph_calcs.graph.vs["actual_supply_healthcare_people"] = 0
+    graph_calcs.graph.vs["access_state_healthcare_people"] = "undefined"
+
+    graph_calcs._propagate_check_fail(
+        source="healthcare", target="people", type_I="enduser", thresh_func=1
+    )
+
+    assert people_attr(graph_calcs.graph, "actual_supply_healthcare_people") == [0]
+
+
+def _two_method_table(reroute=False):
+    """healthcare -> people along roads ("distance_via") or in a straight line
+    ("distance"), one dependency modelled with two link conditions."""
+    return pd.DataFrame(
+        {
+            "source": ["healthcare", "healthcare"],
             "target": ["people", "people"],
             "type_I": ["enduser", "enduser"],
-            "access_cnstr": [False, True],
-            "via_link": ["none", "road"],
-            "link_condition": ["edgecond", "distance"],
-            "thresh_dist": [10e6, 10e6],
-            "thresh_dur": [np.inf, np.inf],
+            "via_link": ["road", None],
+            "link_condition": ["distance_via", "distance"],
+            "link_thresh": [10e6, 10e6],
             "bidir_link": [False, False],
             "thresh_func": [1.0, 1.0],
             "n_links": [1, 1],
+            "reroute": [reroute, reroute],
         }
     )
 
-    with pytest.raises(ValueError, match="Invalid access check method specified!"):
-        graph_calcs_with_source_fail.update_enduser_dependencies(
-            df_dependencies,
-            friction_surf=None,
-            rerouting=False,
-            access_check_method="blabla",
+
+@pytest.mark.parametrize("rerouting", [False, True])
+def test_update_enduser_dependencies_several_link_conditions(graph_calcs, rerouting):
+    """A target has access if any of the rows of its pair gives it access: a
+    road failure cuts the road link but not the straight-line link; a failed
+    hospital cuts both."""
+    gc = graph_calcs
+    df_dependencies = _two_method_table(reroute=True)
+    gc.network.initialize_funcstates()
+    gc.network.initialize_capacity(df_dependencies)
+    gc.network.initialize_supply(df_dependencies)
+    make_enduser_dependencies(gc, df_dependencies)
+
+    def update():
+        gc.update_enduser_dependencies(
+            df_dependencies, friction_surf=None, rerouting=rerouting
         )
+
+    def links():
+        return sorted(
+            (e.source, e.target, e["link_condition"])
+            for e in gc.graph.es.select(ci_type="dependency_healthcare_people")
+        )
+
+    update()  # base state
+    assert links() == [(4, 0, "distance"), (4, 0, "distance_via")]
+    assert people_attr(gc.graph, "access_state_healthcare_people") == [
+        "access undisrupted"
+    ]
+
+    # road edge 1->2 fails: only the road link is lost
+    gc.graph.es[1]["func_tot"] = 0
+    update()
+    assert links() == [(4, 0, "distance")]
+    assert people_attr(gc.graph, "access_state_healthcare_people") == [
+        "access undisrupted"
+    ]
+    assert people_attr(gc.graph, "actual_supply_healthcare_people") == [1]
+
+    # the hospital fails: no link left
+    gc.graph.vs[4]["func_tot"] = 0
+    update()
+    assert links() == []
+    assert people_attr(gc.graph, "access_state_healthcare_people") == [
+        "access disrupted source"
+    ]
+    assert people_attr(gc.graph, "actual_supply_healthcare_people") == [0]
+
+
+@pytest.mark.parametrize(
+    "col, value, method",
+    [
+        ("thresh_func", 0.5, "update_enduser_dependencies"),
+        ("type_I", "functional", "update_functional_dependencies"),
+    ],
+)
+def test_update_dependencies_pair_rows_must_agree(graph_calcs, col, value, method):
+    """Rows of the same pair with a different thresh_func or type_I raise,
+    also when GraphCalcs is used directly."""
+    df_dependencies = _two_method_table()
+    df_dependencies.loc[1, col] = value
+    graph_calcs.build_graph()
+
+    kwargs = {"friction_surf": None} if method == "update_enduser_dependencies" else {}
+    with pytest.raises(ValueError, match=f"different '{col}'"):
+        getattr(graph_calcs, method)(df_dependencies, **kwargs)
+
+
+def test_check_access_several_rows_untagged_links_raise(graph_calcs):
+    """With several rows per pair, untagged links cannot be assigned to a row."""
+    gc = graph_calcs
+    df_dependencies = _two_method_table()
+    gc.network.initialize_funcstates()
+    gc.network.initialize_supply(df_dependencies)
+    make_enduser_dependencies(gc, df_dependencies)
+    gc.graph.es.select(ci_type="dependency_healthcare_people")["link_condition"] = None
+
+    rows = [row for __, row in df_dependencies.iterrows()]
+    with pytest.raises(ValueError, match="have no 'link_condition'"):
+        gc._check_access(rows, friction_surf=None, rerouting=True)
+
+
+def test_check_access_single_row_untagged_links(graph_calcs, dependency_table):
+    """With a single row per pair, untagged links (e.g. from a network saved
+    before links were tagged) are attributed to that row."""
+    gc = graph_calcs
+    gc.network.initialize_funcstates()
+    gc.network.initialize_supply(dependency_table)
+    make_enduser_dependencies(gc, dependency_table)
+    gc.graph.es.select(ci_type="dependency_healthcare_people")["link_condition"] = None
+    row = dependency_table.iloc[1]  # healthcare -> people, "distance_via"
+
+    gc._check_access(row, friction_surf=None, rerouting=False)
+
+    assert people_attr(gc.graph, "access_state_healthcare_people") == [
+        "access undisrupted"
+    ]
 
 
 def test_get_former_access_info(graph_calcs):
@@ -2332,7 +2520,7 @@ def test_get_former_access_info(graph_calcs):
         target_attrs={"ci_type": "people"},
         via_attrs={"ci_type": "road"},
         link_attrs={"ci_type": "dependency_healthcare_people"},
-        link_condition="distance",
+        link_condition="distance_via",
         dist_thresh=10e6,
         dur_thresh=np.inf,
         k=1,
@@ -2371,7 +2559,7 @@ def test_recompute_dependencies_with_rerouting(graph_calcs):
         target_attrs={"ci_type": "people"},
         via_attrs={"ci_type": "road"},
         link_attrs={"ci_type": "dependency_healthcare_people"},
-        link_condition="distance",
+        link_condition="distance_via",
         dist_thresh=10e6,
         dur_thresh=np.inf,
         k=1,
@@ -2383,11 +2571,9 @@ def test_recompute_dependencies_with_rerouting(graph_calcs):
             "source": "healthcare",
             "target": "people",
             "via_link": "road",
-            "link_condition": "distance",
-            "thresh_dist": 10e6,
+            "link_condition": "distance_via",
+            "link_thresh": 10e6,
             "bidir_link": False,
-            "access_cnstr": True,
-            "thresh_dur": np.inf,
             "n_links": 1,
         }
     )
@@ -2414,7 +2600,7 @@ def test_recompute_dependencies_with_rerouting_fail_source(graph_calcs):
         target_attrs={"ci_type": "people"},
         via_attrs={"ci_type": "road"},
         link_attrs={"ci_type": "dependency_healthcare_people"},
-        link_condition="distance",
+        link_condition="distance_via",
         dist_thresh=10e6,
         dur_thresh=np.inf,
         k=1,
@@ -2426,11 +2612,9 @@ def test_recompute_dependencies_with_rerouting_fail_source(graph_calcs):
             "source": "healthcare",
             "target": "people",
             "via_link": "road",
-            "link_condition": "distance",
-            "thresh_dist": 10e6,
+            "link_condition": "distance_via",
+            "link_thresh": 10e6,
             "bidir_link": False,
-            "access_cnstr": True,
-            "thresh_dur": np.inf,
             "n_links": 1,
         }
     )
@@ -2461,7 +2645,7 @@ def test_recompute_dependencies_with_rerouting_fail_via(graph_calcs):
         target_attrs={"ci_type": "people"},
         via_attrs={"ci_type": "road"},
         link_attrs={"ci_type": "dependency_healthcare_people"},
-        link_condition="distance",
+        link_condition="distance_via",
         dist_thresh=10e6,
         dur_thresh=np.inf,
         k=1,
@@ -2473,11 +2657,9 @@ def test_recompute_dependencies_with_rerouting_fail_via(graph_calcs):
             "source": "healthcare",
             "target": "people",
             "via_link": "road",
-            "link_condition": "distance",
-            "thresh_dist": 10e6,
+            "link_condition": "distance_via",
+            "link_thresh": 10e6,
             "bidir_link": False,
-            "access_cnstr": True,
-            "thresh_dur": np.inf,
             "n_links": 1,
         }
     )
@@ -2508,11 +2690,9 @@ def test_validate_dependency_paths(graph_calcs):
             "source": "healthcare",
             "target": "people",
             "via_link": "road",
-            "link_condition": "distance",
-            "thresh_dist": 10e6,
+            "link_condition": "distance_via",
+            "link_thresh": 10e6,
             "bidir_link": False,
-            "access_cnstr": True,
-            "thresh_dur": np.inf,
             "n_links": 1,
         }
     )
@@ -2524,7 +2704,7 @@ def test_validate_dependency_paths(graph_calcs):
         via_attrs={"ci_type": row["via_link"]},
         link_attrs={"ci_type": "dependency_" + row["source"] + "_" + row["target"]},
         link_condition=row["link_condition"],
-        dist_thresh=row["thresh_dist"],
+        dist_thresh=row["link_thresh"],
         dur_thresh=np.inf,
         k=1,
         bidir_link=False,
@@ -2540,7 +2720,7 @@ def test_validate_dependency_paths(graph_calcs):
         via_attrs={"ci_type": row["via_link"], "func_tot": 1},
     )
 
-    row = pd.Series({"thresh_dist": 10e6})
+    row = pd.Series({"link_thresh": 10e6})
 
     # Validate paths
     pairs_to_keep = graph_calcs._validate_dependency_paths(edge_pairs, row, subgraph)
@@ -2559,11 +2739,9 @@ def test_validate_dependency_paths_edgefail(graph_calcs):
             "source": "healthcare",
             "target": "people",
             "via_link": "road",
-            "link_condition": "distance",
-            "thresh_dist": 10e6,
+            "link_condition": "distance_via",
+            "link_thresh": 10e6,
             "bidir_link": False,
-            "access_cnstr": True,
-            "thresh_dur": np.inf,
             "n_links": 1,
         }
     )
@@ -2575,7 +2753,7 @@ def test_validate_dependency_paths_edgefail(graph_calcs):
         via_attrs={"ci_type": row["via_link"]},
         link_attrs={"ci_type": "dependency_" + row["source"] + "_" + row["target"]},
         link_condition=row["link_condition"],
-        dist_thresh=row["thresh_dist"],
+        dist_thresh=row["link_thresh"],
         dur_thresh=np.inf,
         k=1,
         bidir_link=False,
@@ -2594,7 +2772,7 @@ def test_validate_dependency_paths_edgefail(graph_calcs):
         via_attrs={"ci_type": row["via_link"], "func_tot": 1},
     )
 
-    row = pd.Series({"thresh_dist": 10e6})
+    row = pd.Series({"link_thresh": 10e6})
 
     # Validate paths
     pairs_to_keep = graph_calcs._validate_dependency_paths(edge_pairs, row, subgraph)
@@ -2603,18 +2781,16 @@ def test_validate_dependency_paths_edgefail(graph_calcs):
     assert len(pairs_to_keep) == 0
 
 
-def _healthcare_people_row(access_cnstr=True, thresh_dist=10e6):
+def _healthcare_people_row(link_thresh=10e6):
     """Dependency row healthcare -> people via road."""
     return pd.Series(
         {
             "source": "healthcare",
             "target": "people",
             "via_link": "road",
-            "link_condition": "distance",
-            "thresh_dist": thresh_dist,
+            "link_condition": "distance_via",
+            "link_thresh": link_thresh,
             "bidir_link": False,
-            "access_cnstr": access_cnstr,
-            "thresh_dur": np.inf,
             "n_links": 1,
         }
     )
@@ -2660,38 +2836,33 @@ def _validate_without_rerouting(gc, row, k=1, fail_nodes=(), fail_edges=()):
 # dependency is 4 -> 0 (path length 4 x 157.2 km). Road edge ids: 0: 0->1,
 # 1: 1->2, 2: 2->3, 3: 3->4.
 @pytest.mark.parametrize(
-    "case, access_cnstr, fail_nodes, fail_edges, thresh_dist, exp_new, exp_all_via, exp_remaining",
+    "case, fail_nodes, fail_edges, link_thresh, exp_new, exp_all_via, exp_remaining",
     [
         # nothing fails: the dependency is kept
-        ("intact", True, (), (), 10e6, [0], [0], [(4, 0)]),
-        ("intact_no_cnstr", False, (), (), 10e6, [0], [0], [(4, 0)]),
-        # failed hospital: the dependency is removed, with or without constraint
-        ("failed_source", True, (4,), (), 10e6, [], [], []),
-        ("failed_source_no_cnstr", False, (4,), (), 10e6, [], [], []),
+        ("intact", (), (), 10e6, [0], [0], [(4, 0)]),
+        # failed hospital: the dependency is removed
+        ("failed_source", (4,), (), 10e6, [], [], []),
         # failed road edge 1->2: path broken -> removed, but reachable "via"
-        ("failed_via_edge", True, (), (1,), 10e6, [], [0], []),
-        # without access constraint the road state is ignored
-        ("failed_via_edge_no_cnstr", False, (), (1,), 10e6, [0], [0], [(4, 0)]),
+        ("failed_via_edge", (), (1,), 10e6, [], [0], []),
         # failed road node 2 also breaks the path
-        ("failed_via_node", True, (2,), (), 10e6, [], [0], []),
+        ("failed_via_node", (2,), (), 10e6, [], [0], []),
         # path (628.8 km) longer than the threshold: removed
-        ("path_too_long", True, (), (), 5e5, [], [0], []),
+        ("path_too_long", (), (), 5e5, [], [0], []),
     ],
 )
 def test_validate_dependencies_without_rerouting(
     graph_calcs,
     case,
-    access_cnstr,
     fail_nodes,
     fail_edges,
-    thresh_dist,
+    link_thresh,
     exp_new,
     exp_all_via,
     exp_remaining,
 ):
-    """Existing dependencies are kept only if the source works and, with an
-    access constraint, a functional path within thresh_dist remains."""
-    row = _healthcare_people_row(access_cnstr=access_cnstr, thresh_dist=thresh_dist)
+    """Existing dependencies are kept only if the source works and a
+    functional path within link_thresh remains."""
+    row = _healthcare_people_row(link_thresh=link_thresh)
 
     ppl_new_access, ppl_access_all_via, remaining = _validate_without_rerouting(
         graph_calcs, row, fail_nodes=fail_nodes, fail_edges=fail_edges
@@ -2710,7 +2881,7 @@ def test_validate_dependencies_without_rerouting_keeps_valid_sources(
     People (0) depend on hospitals 4 and 5 (k=2). Road edge 3->4 fails, so
     hospital 4 is cut off while hospital 5 is still reachable via 0-1-2-5.
     """
-    row = _healthcare_people_row(access_cnstr=True)
+    row = _healthcare_people_row()
 
     ppl_new_access, ppl_access_all_via, remaining = _validate_without_rerouting(
         graph_calcs_with_remote_node, row, k=2, fail_edges=(3,)
@@ -2732,7 +2903,7 @@ def test_mark_access_states_and_supply(graph_calcs):
         target_attrs={"ci_type": "people"},
         via_attrs={"ci_type": "road"},
         link_attrs={"ci_type": "dependency_healthcare_people"},
-        link_condition="distance",
+        link_condition="distance_via",
         dist_thresh=10e6,
         dur_thresh=np.inf,
         k=1,
@@ -2961,7 +3132,7 @@ def test_auto_sync_calc_dependencies(graph_calcs):
         target_attrs={"ci_type": "people"},
         via_attrs={"ci_type": "road"},
         link_attrs={"ci_type": "dependency_road_people"},
-        link_condition="distance",
+        link_condition="distance_via",
         dist_thresh=np.inf,
         dur_thresh=np.inf,
         k=1,
@@ -3046,7 +3217,7 @@ def test_auto_sync_update_enduser_dependencies_routing(
     gc_auto.update_enduser_dependencies(
         dependency_table,
         friction_surf=None,
-        access_check_method="routing",
+        recheck_paths=True,
         rerouting=True,
     )
 
@@ -3061,7 +3232,7 @@ def test_auto_sync_update_enduser_dependencies_routing(
     assert people["actual_supply_healthcare_people"].tolist() == [0]
 
 
-def test_auto_sync_vs_manual_sync_consistency(graph_calcs, network_with_ci_types):
+def test_auto_sync_vs_manual_sync_consistency(network_with_ci_types):
     """Test that auto_sync and manual sync produce the same results"""
     # Manual sync version
     network_manual = cp.deepcopy(network_with_ci_types)
