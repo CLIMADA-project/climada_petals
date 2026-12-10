@@ -42,6 +42,7 @@ from climada_petals.engine.networks.graph_calcs import (
     LINK_DISTANCE_VIA,
     LINK_EDGECOND,
     _link_thresholds,
+    _target_attrs,
 )
 from climada_petals.engine.networks.nw_utils import _dependency_name
 
@@ -407,14 +408,16 @@ class NetworkCalcs:
         with edges of type ``dependency_{source}_{target}``, directed from source
         to target, following the row's ``link_condition`` (``"distance"``,
         ``"distance_via"``, ``"duration"`` or ``"edgecond"``), thresholds and
-        ``n_links``. The network
-        is updated in place.
+        ``n_links``. The optional column ``target_filter`` names a boolean node
+        column: only the targets where it is ``True`` are linked (e.g.
+        ``"electrified"`` for the power supply of people). The network is
+        updated in place.
 
         Raises
         ------
         ValueError
-            If no dependency table was provided, or it is not valid (see
-            ``_check_dep_table``).
+            If no dependency table was provided, it is not valid (see
+            ``_check_dep_table``), or a ``target_filter`` is not a node column.
 
         See Also
         --------
@@ -427,12 +430,21 @@ class NetworkCalcs:
             )
         _check_dep_table(self.dep_table)
 
+        for _, row in self.dep_table.iterrows():
+            target_attrs = _target_attrs(row)
+            missing = set(target_attrs).difference(self.network.nodes.columns)
+            if missing:
+                raise ValueError(
+                    f"target_filter {sorted(missing)} of the dependency "
+                    f"{row['source']} -> {row['target']} is not a node column."
+                )
+
         for i, row in self.dep_table.iterrows():
             dependency_name = _dependency_name(row["source"], row["target"])
             dist_thresh, dur_thresh = _link_thresholds(row)
             self._graph_calc.calc_dependencies(
                 source_attrs={CI_TYPE_COL: row["source"]},
-                target_attrs={CI_TYPE_COL: row["target"]},
+                target_attrs=_target_attrs(row),
                 via_attrs={CI_TYPE_COL: row["via_link"]},
                 link_attrs={CI_TYPE_COL: dependency_name},
                 link_condition=row["link_condition"],
@@ -467,11 +479,13 @@ class NetworkCalcs:
         p_source : str, optional
             Type of power source nodes. Default is ``"power_plant"``.
         p_sink : str, optional
-            Type of power sink nodes. Default is ``"power_line"``.
+            Type of power line nodes and edges. Default is ``"power_line"``.
         source_var : str, optional
-            Attribute name for source generation. Default is ``"el_generation"``.
+            Node column with the generation of the sources. Default is
+            ``"el_generation"``.
         demand_var : str, optional
-            Attribute name for demand consumption. Default is ``"el_consumption"``.
+            Node column with the demand of the end users. Default is
+            ``"el_consumption"``.
         friction_surf : object, optional
             Friction surface for duration-based access checks. Default is ``None``.
         rerouting : bool, optional
@@ -496,8 +510,13 @@ class NetworkCalcs:
 
         Notes
         -----
+        - Components without a functional state are reported with a warning
+          (``GraphCalcs.check_funcstates``); dependency edges have none.
         - Internal and functional dependencies are updated until the functional
-          states no longer change.
+          states no longer change. Internal: the end nodes of failed roads
+          fail; if the network contains ``p_source`` and ``p_sink`` nodes, the
+          capacity of the power line nodes is the supply / demand ratio of
+          their power cluster (``GraphCalcs.powercap_from_clusters``).
         - End-user dependencies are updated once, after convergence.
         - The network is then rebuilt from the graph, so that edges created or
           removed during the cascade are reflected, and the cached graph is reset.
@@ -508,6 +527,8 @@ class NetworkCalcs:
                 "Cannot propagate cascade failure without a dependency table. Please provide a dependency table at initialization."
             )
         _check_dep_table(self.dep_table)
+
+        self._graph_calc.check_funcstates()
 
         delta = -1
         cycles = 0
