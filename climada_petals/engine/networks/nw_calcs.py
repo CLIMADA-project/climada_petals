@@ -31,7 +31,6 @@ from climada_petals.engine.networks.nw_base import (
 )
 from climada_petals.engine.networks.graph_calcs import (
     GraphCalcs,
-    _dependency_name,
     FUNCTIONAL_TYPE,
     LINK_CONDITION_COL,
     VIA_LINK_COL,
@@ -44,6 +43,7 @@ from climada_petals.engine.networks.graph_calcs import (
     LINK_EDGECOND,
     _link_thresholds,
 )
+from climada_petals.engine.networks.nw_utils import _dependency_name
 
 LOGGER = logging.getLogger(__name__)
 

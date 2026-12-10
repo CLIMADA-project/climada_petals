@@ -29,6 +29,13 @@ from zipfile import ZipFile, ZIP_DEFLATED
 import io
 from pathlib import Path
 from climada.util.coordinates import equal_crs
+from climada_petals.engine.networks.nw_plots import (
+    access_plot,
+    dep_plot,
+    enduser_plot,
+    infra_plot,
+)
+from climada_petals.engine.networks.nw_utils import ACCESS_NO_BASE, ACCESS_UNDEFINED
 
 LOGGER = logging.getLogger(__name__)
 
@@ -115,6 +122,33 @@ class Network:
 
     Notes
     -----
+    Input data requirements:
+
+    The graph calculations (``NetworkCalcs``,
+    ``GraphCalcs``) expect:
+
+    - nodes and edges: a ``geometry`` and a CRS, and a ``ci_type`` on every
+      component (used for all selections, see below);
+    - nodes: Point geometries, and ``id`` equal to the row position
+      (0 to n-1);
+    - edges: LineString geometries, ``from_id`` and ``to_id`` holding the
+      ``id`` of the end nodes (so every edge end is a node), and
+      ``distance``, the length in metres, used as routing weight.
+
+    ``__init__`` only checks the CRS and adds ``id`` columns where they are
+    missing: raw line data without topology can be loaded, but must be
+    preprocessed before any graph calculation. For line data,
+    ``nw_preps.simplified_network`` builds the nodes, ids, topology and
+    distances from raw lines (MultiLineStrings included); simplify each
+    infrastructure type separately and combine them with ``from_networks``,
+    which renumbers the ids. For edges that already have a topology,
+    ``nw_preps.reset_ids`` and ``nw_preps.add_distances`` set the ids and
+    distances. Point data (e.g. facilities, population) need no
+    preprocessing beyond Point geometries and ``ci_type``; represent
+    polygons by a point, e.g. ``geometry.representative_point()``. For
+    end users, the population used in the statistics and plots is read from
+    the column ``counts`` by default (``nw_utils.POP_COL``).
+
     The following column names are reserved and should not be used for own
     data:
 
@@ -144,6 +178,9 @@ class Network:
     - ``distance`` (``edges``): length in meters, used as routing weight. It
       is computed for new links only if absent, so an existing column must
       be in meters as well.
+    - ``added`` (``edges``): True on the edges added by the module (cluster
+      links, physical links, dependency edges), missing on the input edges.
+      Added edges are not counted as infrastructure in the statistics.
     - ``func_internal``, ``func_tot``, ``imp_dir``: functional states and
       direct impacts, set by ``initialize_funcstates`` and updated by the
       impact calculation and the cascade.
@@ -156,31 +193,11 @@ class Network:
       set by ``GraphCalcs.calc_dependencies``; empty for other edges.
     """
 
-    # Plot methods: the plot functions are imported when a method is called,
-    # so that the module can be used without the plotting module (nw_plots).
-    def plot_infra(self, *args, **kwargs):
-        """Plot the infrastructure. See ``nw_plots.infra_plot``."""
-        from climada_petals.engine.networks.nw_plots import infra_plot
-
-        return infra_plot(self, *args, **kwargs)
-
-    def plot_enduser(self, *args, **kwargs):
-        """Plot the end users. See ``nw_plots.enduser_plot``."""
-        from climada_petals.engine.networks.nw_plots import enduser_plot
-
-        return enduser_plot(self, *args, **kwargs)
-
-    def plot_dep(self, *args, **kwargs):
-        """Plot the dependency edges. See ``nw_plots.dep_plot``."""
-        from climada_petals.engine.networks.nw_plots import dep_plot
-
-        return dep_plot(self, *args, **kwargs)
-
-    def plot_access(self, *args, **kwargs):
-        """Plot the access states of the end users. See ``nw_plots.access_plot``."""
-        from climada_petals.engine.networks.nw_plots import access_plot
-
-        return access_plot(self, *args, **kwargs)
+    # map methods
+    plot_infra = infra_plot
+    plot_enduser = enduser_plot
+    plot_dep = dep_plot
+    plot_access = access_plot
 
     def __init__(self, edges=None, nodes=None):
         """Initialize a network object from edges and nodes GeoDataFrames
@@ -349,13 +366,17 @@ class Network:
             node_gdf = net.nodes.reset_index(drop=True)
             edge_gdf[EDGE_FROM_COL] = edge_gdf[EDGE_FROM_COL] + id_counter_nodes
             edge_gdf[EDGE_TO_COL] = edge_gdf[EDGE_TO_COL] + id_counter_nodes
-            node_gdf[VERTEX_ID_COL] = range(id_counter_nodes, id_counter_nodes + len(node_gdf))
+            node_gdf[VERTEX_ID_COL] = range(
+                id_counter_nodes, id_counter_nodes + len(node_gdf)
+            )
             id_counter_nodes += len(node_gdf)
             edges.append(edge_gdf)
             nodes.append(node_gdf)
         edges = pd.concat(edges)
         nodes = pd.concat(nodes)
-        edges[[EDGE_FROM_COL, EDGE_TO_COL]] = edges[[EDGE_FROM_COL, EDGE_TO_COL]].astype(int)
+        edges[[EDGE_FROM_COL, EDGE_TO_COL]] = edges[
+            [EDGE_FROM_COL, EDGE_TO_COL]
+        ].astype(int)
 
         return cls(
             edges=edges.reset_index(drop=True), nodes=nodes.reset_index(drop=True)
@@ -586,8 +607,8 @@ class Network:
             gdf_nodes = gdf_nodes.drop(NAME_COL, axis=1)
         return gdf_nodes
 
-    # copied from nw_preps
-    # TODO : decide if this should be a method of nw_preps or nw_base
+    # column order expected by igraph; used by _from_es / _from_vs (the
+    # copies in nw_preps were removed)
     @staticmethod
     def _ecols_to_graphorder(gdf_edges):
         """Order edge columns as igraph expects them for building a graph
@@ -623,7 +644,8 @@ class Network:
             Node data with 'id' as the first column.
         """
         return gdf_nodes.reindex(
-            [VERTEX_ID_COL] + [x for x in list(gdf_nodes) if x not in [VERTEX_ID_COL]], axis=1
+            [VERTEX_ID_COL] + [x for x in list(gdf_nodes) if x not in [VERTEX_ID_COL]],
+            axis=1,
         )
 
     def _from_es(self, gdf_edges, gdf_nodes, directed=True):
@@ -782,9 +804,13 @@ class Network:
         >>> network.nodes['actual_supply_road_people']  # 0 for all nodes
         """
         for __, row in dep_table.loc[dep_table[TYPE_I_COL] == ENDUSER_TYPE].iterrows():
-            self.nodes[f'access_state_{row[DEP_SOURCE_COL]}_{row[DEP_TARGET_COL]}'] = "undefined"
-            self.nodes[f'actual_supply_{row[DEP_SOURCE_COL]}_{row[DEP_TARGET_COL]}'] = 0.0
+            self.nodes[f"access_state_{row[DEP_SOURCE_COL]}_{row[DEP_TARGET_COL]}"] = (
+                "undefined"
+            )
+            self.nodes[f"actual_supply_{row[DEP_SOURCE_COL]}_{row[DEP_TARGET_COL]}"] = (
+                0.0
+            )
             self.nodes.loc[
                 self.nodes[CI_TYPE_COL] == row[DEP_TARGET_COL],
-                f'access_state_{row[DEP_SOURCE_COL]}_{row[DEP_TARGET_COL]}',
+                f"access_state_{row[DEP_SOURCE_COL]}_{row[DEP_TARGET_COL]}",
             ] = "no base access"
