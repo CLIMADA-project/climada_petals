@@ -29,12 +29,6 @@ from zipfile import ZipFile, ZIP_DEFLATED
 import io
 from pathlib import Path
 from climada.util.coordinates import equal_crs
-from climada_petals.engine.networks.nw_utils import (
-    infra_plot,
-    enduser_plot,
-    dep_plot,
-    access_plot,
-)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -162,11 +156,31 @@ class Network:
       set by ``GraphCalcs.calc_dependencies``; empty for other edges.
     """
 
-    # map methods
-    plot_infra = infra_plot
-    plot_enduser = enduser_plot
-    plot_dep = dep_plot
-    plot_access = access_plot
+    # Plot methods: the plot functions are imported when a method is called,
+    # so that the module can be used without the plotting module (nw_plots).
+    def plot_infra(self, *args, **kwargs):
+        """Plot the infrastructure. See ``nw_plots.infra_plot``."""
+        from climada_petals.engine.networks.nw_plots import infra_plot
+
+        return infra_plot(self, *args, **kwargs)
+
+    def plot_enduser(self, *args, **kwargs):
+        """Plot the end users. See ``nw_plots.enduser_plot``."""
+        from climada_petals.engine.networks.nw_plots import enduser_plot
+
+        return enduser_plot(self, *args, **kwargs)
+
+    def plot_dep(self, *args, **kwargs):
+        """Plot the dependency edges. See ``nw_plots.dep_plot``."""
+        from climada_petals.engine.networks.nw_plots import dep_plot
+
+        return dep_plot(self, *args, **kwargs)
+
+    def plot_access(self, *args, **kwargs):
+        """Plot the access states of the end users. See ``nw_plots.access_plot``."""
+        from climada_petals.engine.networks.nw_plots import access_plot
+
+        return access_plot(self, *args, **kwargs)
 
     def __init__(self, edges=None, nodes=None):
         """Initialize a network object from edges and nodes GeoDataFrames
