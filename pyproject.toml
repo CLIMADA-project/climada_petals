@@ -28,6 +28,7 @@ dependencies = [
     "progressbar2",
     "osm-flex",
     "pymrio",
+    "python-igraph",
     "rioxarray",
     "ruamel.yaml",
     "scikit-image",
