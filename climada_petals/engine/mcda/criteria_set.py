@@ -17,6 +17,7 @@ with CLIMADA. If not, see <https://www.gnu.org/licenses/>.
 ---
 
 """
+from climada_petals.engine.mcda.normalizers import VectorNormalizer
 
 import logging
 from collections.abc import Sequence
@@ -24,7 +25,7 @@ from typing import Union
 
 import numpy as np
 import pandas as pd
-from sklearn.preprocessing import MinMaxScaler
+from sklearn.preprocessing import MinMaxScaler, Normalizer
 
 from .category import (
     CategorySpace,
@@ -40,7 +41,7 @@ from .constants import (
     DEFAULT_CAT_INFLUENCE,
 )
 from .criterion import Criterion
-from .mcda_methods import APPROACH_FN, MCDAApproach
+from .mcda_methods import MCDAApproach, APPROACHES
 
 LOGGER = logging.getLogger(__name__)
 
@@ -351,6 +352,15 @@ class CriteriaSet:
 
         return pd.Series(weights)
 
+    @property
+    def has_anchors(self) -> bool:
+        """True if any active criterion has a user-defined bound."""
+        return any(
+            self.criteria[n].best_value is not None
+            or self.criteria[n].worst_value is not None
+            for n in self.active_criteria_matrix.columns
+        )
+
     def get_criteria_by_category(
         self,
         categories: Union[
@@ -426,16 +436,20 @@ class CriteriaSet:
         active_names = self.selected_criteria
         return self.criteria_matrix[active_names]
 
-    def reference_matrix(self, matrix: pd.DataFrame) -> pd.DataFrame:
+    def reference_matrix(self, matrix: pd.DataFrame, is_cost: pd.Series) -> pd.DataFrame:
         """
-        Reference points in the higher-is-better space.
+        Reference points in raw units and raw orientation.
 
-        Anchors missing on a criterion are filled from the data.
+        ``best`` is the maximum for benefit criteria and the minimum for cost
+        criteria; ``worst`` is the opposite. Bounds given on a criterion
+        override the observed values; a missing bound is filled from the data.
 
         Parameters
         ----------
         matrix : pandas.DataFrame
-            Active criteria matrix, already sign-flipped for cost criteria.
+            Active criteria matrix, raw orientation (no negation).
+        is_cost : pandas.Series of bool
+            True for criteria to minimize, indexed by criterion.
 
         Returns
         -------
@@ -445,71 +459,63 @@ class CriteriaSet:
         Raises
         ------
         ValueError
-            If ``best <= worst`` for any criterion after the sign flip.
+            If ``best`` is not better than ``worst`` for any criterion with
+            an explicit bound.
         """
-        sign = self.criteria_types.loc[matrix.columns]
-        ref = pd.DataFrame({"worst": matrix.min(), "best": matrix.max()}).T
+        lo, hi = matrix.min(), matrix.max()
+        ref = pd.DataFrame(
+            {
+                "best": hi.where(~is_cost, lo),
+                "worst": lo.where(~is_cost, hi),
+            }
+        ).T
+        ref = ref.astype(float)
+
+        bad = []
         for name in matrix.columns:
             crit = self.get_criterion(name)
+            if crit.best_value is None and crit.worst_value is None:
+                continue
             if crit.best_value is not None:
-                ref.loc["best", name] = sign[name] * crit.best_value
+                ref.loc["best", name] = crit.best_value
             if crit.worst_value is not None:
-                ref.loc["worst", name] = sign[name] * crit.worst_value
-        bad = ref.columns[ref.loc["best"] <= ref.loc["worst"]]
-        if len(bad):
-            raise ValueError(f"best must be better than worst for: {list(bad)}")
+                ref.loc["worst", name] = crit.worst_value
+            sign = -1.0 if is_cost[name] else 1.0
+            if sign * (ref.loc["best", name] - ref.loc["worst", name]) < 0:
+                bad.append(name)
+        if bad:
+            raise ValueError(f"best must be better than or equal to worst for: {bad}")
         return ref
 
-    def normalized_criteria_matrix(
-        self,
-        scaler=None,
-        return_reference=False
-    ) -> pd.DataFrame | tuple[pd.DataFrame, pd.DataFrame]:
-        """Criteria matrix normalized using a scikit-learn-compatible scaler.
-
-        Only active criteria (non-zero total weight) are included. Cost-type
-        criteria (``obj_maximize=False``) are negated before scaling, so that
-        higher values always indicate a better outcome post-normalization.
+    def prepared_matrix(self, approach, scaler=None):
+        """
+        Scaled and oriented criteria matrix with reference points.
 
         Parameters
         ----------
+        approach : Approach
+            Approach whose scaler and cost treatment are used.
         scaler : sklearn-compatible transformer, optional
-            Must implement ``fit_transform(X)``. Defaults to
-            ``sklearn.preprocessing.MinMaxScaler()``.
+            Overrides ``approach.default_scaler``.
 
         Returns
         -------
-        pd.DataFrame
-            Normalized criteria matrix with same index and columns as
-            ``active_criteria_matrix``.
+        x_norm, ref_norm : pandas.DataFrame
+            Oriented matrix and reference rows (``worst``, ``best``).
         """
-        scaler = scaler or MinMaxScaler()
-        matrix = self.active_criteria_matrix.copy()
-        types = self.criteria_types.loc[matrix.columns]
-        cost_cols = types[types == -1].index
-        matrix[cost_cols] *= -1
+        scaler = scaler or approach.default_scaler()
+        matrix = self.active_criteria_matrix.copy()          # raw orientation, no negation
+        is_cost = self.criteria_types.loc[matrix.columns] == -1
 
-        ref = self.reference_matrix(matrix)
+        ref = self.reference_matrix(matrix, is_cost)         # raw units; best = lowest for costs
         scaler.fit(ref)
-        x_norm = pd.DataFrame(
-            scaler.transform(matrix),
-            index=matrix.index,
-            columns=matrix.columns,
-        )
-        if not return_reference:
-            return x_norm
-
-        ref_norm = pd.DataFrame(
-            scaler.transform(ref),
-            index=ref.index,
-            columns=ref.columns,
-        )
-
-        return x_norm, ref_norm
+        x_norm = pd.DataFrame(scaler.transform(matrix), index=matrix.index, columns=matrix.columns)
+        ref_norm = pd.DataFrame(scaler.transform(ref), index=ref.index, columns=ref.columns)
+        return approach.orient(x_norm, ref_norm, is_cost)
 
     def score_matrix(
         self,
-        approach: MCDAApproach | str = MCDAApproach.SAW,
+        approach: MCDAApproach | str = "saw",
         scaler=None,
     ) -> pd.Series:
         """Score options using a MCDA approach.
@@ -528,19 +534,14 @@ class CriteriaSet:
         pd.Series
             Scores indexed by option, sorted descending.
         """
-        if isinstance(approach, str):
-            approach = MCDAApproach(approach.lower())
-
-        x_norm, ref_norm = self.normalized_criteria_matrix(scaler, return_reference=True)
-        weights = self.effective_weights()
-
-        #weights = raw_weights / raw_weights.sum()  # normalise to sum=1
-
-        scores = APPROACH_FN[approach](x_norm.values, weights.values, ideal_best=ref_norm.loc["best"].values, ideal_worst=ref_norm.loc["worst"].values)
-
-        return pd.Series(scores, index=x_norm.index, name=approach.value).sort_values(
-            ascending=False
-        )
+        approach = APPROACHES[approach] if isinstance(approach, str) else approach
+        x_norm, ref_norm = self.prepared_matrix(approach, scaler)
+        w = self.effective_weights()
+        w = w / w.sum()
+        scores = approach.fn(x_norm.values, w.values,
+                             ideal_best=ref_norm.loc["best"].values,
+                             ideal_worst=ref_norm.loc["worst"].values)
+        return pd.Series(scores, index=x_norm.index, name=approach.name).sort_values(ascending=False)
 
     ############################### Setters and co ######################################
 
