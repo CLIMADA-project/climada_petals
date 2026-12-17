@@ -141,6 +141,7 @@ class TCSurgeGeoClaw(Hazard):
         tracks: TCTracks,
         centroids: Centroids,
         topo_path: Union[pathlib.Path, str],
+        wind_model: str = 'holland80',
         max_dist_eye_deg: float = 5.5,
         max_dist_inland_km: float = 50.0,
         max_dist_offshore_km: float = 10.0,
@@ -180,6 +181,10 @@ class TCSurgeGeoClaw(Hazard):
             Centroids where to measure maximum surge heights.
         topo_path : Path or str
             Path to raster file containing gridded elevation data.
+        wind_model : Str
+            Parametric wind field model used as surge forcing. Options: 'holland80', 'holland08', 
+            'holland10', 'cle', 'slosh', 'rankine', 'modified_rankine', 'DeMaria', and 'willoughby'.
+            Default is 'holland80'. 
         max_dist_eye_deg : float, optional
             Maximum distance from a TC track node in degrees for a centroid to be considered
             as potentially affected. Default: 5.5
@@ -270,6 +275,7 @@ class TCSurgeGeoClaw(Hazard):
                 cls.from_xr_track(
                     track,
                     centroids,
+                    wind_model,
                     coastal_idx,
                     topo_path,
                     max_dist_eye_deg=max_dist_eye_deg,
@@ -287,6 +293,7 @@ class TCSurgeGeoClaw(Hazard):
         cls,
         track: xr.Dataset,
         centroids: Centroids,
+        wind_model: str,
         coastal_idx: np.ndarray,
         topo_path: Union[pathlib.Path, str],
         max_dist_eye_deg: float = 5.5,
@@ -327,6 +334,7 @@ class TCSurgeGeoClaw(Hazard):
             track,
             coastal_centroids,
             topo_path,
+            wind_model,
             max_dist_eye_deg=max_dist_eye_deg,
             geoclaw_kwargs=geoclaw_kwargs,
             pool=pool,
@@ -431,6 +439,7 @@ def _geoclaw_surge_from_track(
     track: xr.Dataset,
     centroids: np.ndarray,
     topo_path: Union[pathlib.Path, str],
+    wind_model: str,
     max_dist_eye_deg: float = 5.5,
     geoclaw_kwargs: Optional[dict] = None,
     pool: Any = None,
@@ -574,6 +583,7 @@ def _geoclaw_surge_from_track(
             GeoClawRunner(
                 work_dir,
                 track.sel(time=event["time_mask_buffered"]),
+                wind_model,
                 event["period"][0],
                 event,
                 track_centr[event["centroid_mask"]],

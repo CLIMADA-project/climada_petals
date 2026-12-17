@@ -65,6 +65,7 @@ class GeoClawRunner:
         self,
         base_dir: str,
         track: xr.Dataset,
+        wind_model: str,
         time_offset: np.datetime64,
         areas: Dict,
         centroids: np.ndarray,
@@ -142,6 +143,7 @@ class GeoClawRunner:
         )
         self.track = track
         self.areas = areas
+        self.wind_model = wind_model
         self.centroids = centroids
         self.time_offset = time_offset
         self.time_offset_str = _dt64_to_pydt(self.time_offset).strftime("%Y-%m-%d-%H")
@@ -570,7 +572,7 @@ include $(CLAW)/clawutil/src/Makefile.common
         surge_data.wind_forcing = True
         surge_data.drag_law = 1
         surge_data.pressure_forcing = True
-        surge_data.storm_specification_type = "holland80"
+        surge_data.storm_specification_type = self.wind_model
         surge_data.storm_file = str(self.work_dir.joinpath("track.storm"))
         gc_storm = _climada_xarray_to_geoclaw_storm(
             self.track,
