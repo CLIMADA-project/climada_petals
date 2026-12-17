@@ -214,10 +214,11 @@ class TestRunner(unittest.TestCase):
             "centroid_mask": np.ones_like(centroids[:, 0], dtype=bool),
         }
         topo_path = _test_bathymetry_tif()
+        wind_model = 'holland10'
         with tempfile.TemporaryDirectory() as base_dir:
             base_dir = pathlib.Path(base_dir)
             runner = GeoClawRunner(
-                base_dir, track, time_offset, areas, centroids, topo_path
+                base_dir, track, wind_model, time_offset, areas, centroids, topo_path
             )
 
             # creates a new directory in the `base_dir`, with name referring to the time offset
