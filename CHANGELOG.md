@@ -11,6 +11,7 @@ Code freeze date: YYYY-MM-DD
 ### Dependency Changes
 
 ### Added
+- Add keyword argument to GeoClaw function `from_tc_tracks` to allow the user to chose the desired windfield model. [#225](https://github.com/CLIMADA-project/climada_petals/pull/225)
 - Module to compute Earthquakes in MMI scale from ISC-GEM catalogue. [#201](https://github.com/CLIMADA-project/climada_petals/pull/201)
 
 ### Changed
