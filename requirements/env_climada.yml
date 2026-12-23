@@ -4,7 +4,6 @@ channels:
   - nodefaults
 dependencies:
   - cdsapi>=0.7
-  - eccodes>=2.46  # decodes the GloFAS GRIB files of the EWDS archive since December 2026
   - gfortran>=13.0
   - libgdal>=3.12,<3.13
   - lxml>=6.1
