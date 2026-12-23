@@ -57,14 +57,22 @@ class TestDateTimeIndexToRequest(unittest.TestCase):
 
     def test_range_default(self):
         """Test transfering default range"""
-        request = datetime_index_to_request(self.index_default)
-        request_test = self.target_default
-        self.assertDictEqual(request, request_test)
+        for product in ("historical", "forecast", "reforecast"):
+            with self.subTest(product=product):
+                request = datetime_index_to_request(self.index_default, product=product)
+                request_test = self.target_default
+                if product == "reforecast":
+                    # Hindcast dates, and reference dates on the same calendar days
+                    request_test = {"h" + key: val for key, val in request_test.items()}
+                    request_test.update(
+                        month=request_test["hmonth"], day=request_test["hday"]
+                    )
+                self.assertDictEqual(request, request_test)
 
     def test_year_range(self):
         """Test range of two year starts"""
         request = datetime_index_to_request(
-            pd.date_range("2000-01-01", "2001-01-01", freq="YS")
+            pd.date_range("2000-01-01", "2001-01-01", freq="YS"), product="forecast"
         )
         self.assertDictEqual(
             request,
@@ -228,9 +236,20 @@ class TestGloFASRequest(unittest.TestCase):
         client_obj_mock = mock.create_autospec(cdsapi.Client)
         client_mock.return_value = client_obj_mock
 
-        # Use default grib
+        # "grib2" still works on EWDS (same file as "grib"): suffix .grib
         request = deepcopy(DEFAULT_REQUESTS["forecast"])
         request["data_format"] = "grib2"
+        glofas_request_single(
+            "forecast",
+            request,
+            self.tempdir.name,
+            use_cache=False,
+        )
+        call_args = client_obj_mock.retrieve.call_args.args
+        self.assertEqual(call_args[2].suffix, ".grib")
+
+        # Format name of the current CDS forms
+        request["data_format"] = "grib"
         glofas_request_single(
             "forecast",
             request,
@@ -348,6 +367,28 @@ class TestGloFASRequest(unittest.TestCase):
             None,
             allow_failure=False,
         )
+
+    @mock.patch.multiple(
+        "climada_petals.hazard.rf_glofas.cds_glofas_downloader",
+        glofas_request_single=mock.DEFAULT,
+        glofas_request_multiple=mock.DEFAULT,
+        autospec=True,
+    )
+    def test_reforecast_reference_year(
+        self, glofas_request_single, glofas_request_multiple
+    ):
+        """Default reference year of reforecasts depends on the GloFAS version"""
+        for request_kw, year in (
+            (None, "2025"),
+            ({"system_version": ["version_5_0"]}, "2026"),
+            ({"system_version": "version_5_0"}, "2026"),
+            ({"system_version": ["version_5_0"], "year": ["2025"]}, "2025"),
+        ):
+            with self.subTest(request_kw=request_kw):
+                glofas_request("reforecast", self.tempdir.name, request_kw=request_kw)
+                glofas_request_multiple.assert_not_called()
+                request = glofas_request_single.call_args.args[1]
+                self.assertEqual(request["year"], [year])
 
     def test_wrong_product(self):
         """Test handling of unknown product"""

@@ -367,6 +367,31 @@ class TestGlofasDownloadOps(unittest.TestCase):
             glofas_request_multiple.call_args.args[1][1]
             | {"year": ["2000"], "month": ["03"], "day": ["11"]},
         )
+        reset_mocks()
+
+        # Reforecasts: hindcast dates in 'hyear', 'hmonth', 'hday', reference dates on
+        # the same calendar days of the reference year passed as 'year'
+        download_glofas_discharge(
+            "reforecast",
+            pd.DatetimeIndex(["2000-01-03", "2000-01-06", "2000-02-03"]),
+            42,
+            self.tempdir.name,
+            split_request="1MS",
+            year=["2020"],
+        )
+        glofas_request_single.assert_not_called()
+        self.assertDictEqual(
+            glofas_request_multiple.call_args.args[1][0],
+            glofas_request_multiple.call_args.args[1][0]
+            | {"hyear": ["2000"], "hmonth": ["01"], "hday": ["03", "06"],
+               "year": ["2020"], "month": ["01"], "day": ["03", "06"]},
+        )
+        self.assertDictEqual(
+            glofas_request_multiple.call_args.args[1][1],
+            glofas_request_multiple.call_args.args[1][1]
+            | {"hyear": ["2000"], "hmonth": ["02"], "hday": ["03"],
+               "year": ["2020"], "month": ["02"], "day": ["03"]},
+        )
 
     def test_handling_unsuccessful_downloads(self):
         # With warning
