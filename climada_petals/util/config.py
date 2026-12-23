@@ -29,12 +29,7 @@ from pathlib import Path
 
 import climada
 import climada.util.config
-from climada.util.config import (
-    Config, _fetch_conf, CONFIG_NAME, CONFIG, CONSOLE)
-
-LOGGER = logging.getLogger('climada_petals')
-LOGGER.propagate = False
-LOGGER.addHandler(CONSOLE)
+from climada.util.config import CONFIG, CONFIG_NAME, Config, _fetch_conf
 
 CORE_DIR = Path(climada.__file__).parent
 SOURCE_DIR = Path(__file__).absolute().parent.parent
@@ -46,4 +41,12 @@ CONFIG.__dict__ = Config.from_dict(_fetch_conf([
     Path.home() / '.config',  # ~/.config directory
     Path.cwd(),  # current working directory
 ], CONFIG_NAME)).__dict__
-LOGGER.setLevel(getattr(logging, CONFIG.log_level.str()))
+
+
+if CONFIG.logging.managed.bool():
+    from climada.util.config import CONSOLE, FORMATTER
+    LOGGER = logging.getLogger('climada_petals')
+    LOGGER.propagate = False
+    CONSOLE.setFormatter(FORMATTER)
+    LOGGER.addHandler(CONSOLE)
+    LOGGER.setLevel(getattr(logging, CONFIG.log_level.str()))
