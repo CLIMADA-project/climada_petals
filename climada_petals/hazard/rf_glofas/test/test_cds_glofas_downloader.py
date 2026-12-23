@@ -390,6 +390,27 @@ class TestGloFASRequest(unittest.TestCase):
                 request = glofas_request_single.call_args.args[1]
                 self.assertEqual(request["year"], [year])
 
+    @mock.patch.multiple(
+        "climada_petals.hazard.rf_glofas.cds_glofas_downloader",
+        glofas_request_single=mock.DEFAULT,
+        glofas_request_multiple=mock.DEFAULT,
+        autospec=True,
+    )
+    def test_reforecast_reference_month_day(
+        self, glofas_request_single, glofas_request_multiple
+    ):
+        """Reference month and day of reforecasts are the hindcast month and day"""
+        for request_kw, month_day in (
+            ({"hmonth": ["06"], "hday": ["01", "05"]}, (["06"], ["01", "05"])),
+            ({"hmonth": "06", "hday": "05"}, (["06"], ["05"])),
+            ({"hmonth": ["06"], "hday": ["05"], "day": ["09"]}, (["06"], ["09"])),
+        ):
+            with self.subTest(request_kw=request_kw):
+                glofas_request("reforecast", self.tempdir.name, request_kw=request_kw)
+                glofas_request_multiple.assert_not_called()
+                request = glofas_request_single.call_args.args[1]
+                self.assertEqual((request["month"], request["day"]), month_day)
+
     def test_wrong_product(self):
         """Test handling of unknown product"""
         with self.assertRaises(NotImplementedError):

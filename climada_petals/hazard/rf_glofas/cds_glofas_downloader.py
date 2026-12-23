@@ -328,6 +328,13 @@ def glofas_request(
         if version in REFORECAST_REFERENCE_YEARS:
             default_request["year"] = [REFORECAST_REFERENCE_YEARS[version]]
 
+    # Reference dates of reforecasts are on the same calendar days as the hindcast
+    # dates, unless 'month' and 'day' are set in request_kw
+    if product == "reforecast":
+        for key in ("month", "day"):
+            if key not in (request_kw or {}):
+                default_request[key] = deepcopy(default_request["h" + key])
+
     def sanitize_request_lists(request):
         """Turn each item into a list if the default request item is a list"""
         default = deepcopy(DEFAULT_REQUESTS[product])
