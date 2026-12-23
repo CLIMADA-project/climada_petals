@@ -50,7 +50,7 @@ DEFAULT_REQUESTS = {
         "product_type": ["consolidated"],
         "system_version": ["version_4_0"],
         "hydrological_model": ["lisflood"],
-        "data_format": "grib2",
+        "data_format": "grib",
         "download_format": "unarchived",
         "timespan": "time_mean",
         "year": ["1979"],
@@ -58,43 +58,72 @@ DEFAULT_REQUESTS = {
         "day": [f"{day:02}" for day in range(1, 32)],
     },
     "forecast": {
-        "variable": ["river_discharge_in_the_last_24_hours"],
+        "variable": ["average_river_discharge_in_the_last_24_hours"],
         "product_type": ["ensemble_perturbed_forecasts"],
-        "system_version": ["operational"],
-        "hydrological_model": ["lisflood"],
-        "data_format": "grib2",
+        # One version per request. GloFAS v4.0 forecasts: 'version_4_0' up to
+        # 2026-12-08, 'version_4_0_legacy' from 2026-12-09. GloFAS v5.0: 'version_5_0'
+        "system_version": ["version_4_0"],
+        "forcing": ["ecmwf_ifs"],
+        "timespan": "time_mean",
+        "data_format": "grib",
         "download_format": "unarchived",
-        "year": ["2022"],
+        "year": ["2025"],
         "month": ["08"],
         "day": ["01"],
         "leadtime_hour": (np.arange(1, 31) * 24).astype(str).tolist(),
     },
     "reforecast": {
-        "variable": ["river_discharge_in_the_last_24_hours"],
+        "variable": ["average_river_discharge_in_the_last_24_hours"],
         "product_type": ["ensemble_perturbed_reforecast"],
         "system_version": ["version_4_0"],
-        "hydrological_model": ["lisflood"],
-        "data_format": "grib2",
+        "timespan": "time_mean",
+        "data_format": "grib",
         "download_format": "unarchived",
-        "hyear": ["1999"],
+        # Reference date: when the reforecast was run. The default year depends on
+        # 'system_version', see REFORECAST_REFERENCE_YEARS
+        "year": ["2025"],
+        "month": ["01"],
+        "day": ["01"],
+        # Hindcast date: the past date that was forecast (same calendar day, 1 to 20
+        # years before the reference date)
+        "hyear": ["2024"],
         "hmonth": ["01"],
-        "hday": ["03"],
+        "hday": ["01"],
         "leadtime_hour": (np.arange(1, 31) * 24).astype(str).tolist(),
     },
 }
 """Default request keyword arguments to be updated by the user requests"""
 
+REFORECAST_REFERENCE_YEARS = {"version_4_0": "2025", "version_5_0": "2026"}
+"""Default reference year of reforecast requests per GloFAS ``system_version``, used
+if the request sets no ``year``; the latest reference year on the CDS is used
+(as of December 2026).
+A hindcast date can be in the reforecasts of several reference years. These are
+separate runs whose values may diverge."""
+
 CLIENT_KW_DEFAULT = {"quiet": False, "debug": False, "timeout": 240, "sleep_max": 480}
 """Default keyword argument for the API client"""
 
 
-def datetime_index_to_request(index: pd.DatetimeIndex) -> dict[str, list[str]]:
-    """Create a request-compatible dict from a series"""
-    return {
+def datetime_index_to_request(
+    index: pd.DatetimeIndex, product: str
+) -> dict[str, list[str]]:
+    """Create a request-compatible dict from a series
+
+    For reforecasts, ``index`` holds hindcast dates ('hyear', 'hmonth', 'hday'). Their
+    reference dates are on the same calendar days, so 'month' and 'day' are set to the
+    same values. The reference 'year' is not set: it comes from the request kwargs.
+    """
+    request = {
         "year": list(map(str, index.year.unique())),
         "month": list(map(lambda x: f"{x:02d}", index.month.unique())),
         "day": list(map(lambda x: f"{x:02d}", index.day.unique())),
     }
+    if product == "reforecast":
+        request = {"h" + key: value for key, value in request.items()}
+        # Copies, so that the stored YAML request has no aliases
+        request.update(month=list(request["hmonth"]), day=list(request["hday"]))
+    return request
 
 
 def request_to_md5(request: Mapping[Any, Any]) -> str:
@@ -157,7 +186,7 @@ def glofas_request_single(
     outfile = outpath / (
         datetime.today().strftime("%y%m%d-%H%M%S") + f"-{request_hash}"
     )
-    extension = ".grib" if request["data_format"] == "grib2" else ".nc"
+    extension = ".grib" if request["data_format"] in ("grib", "grib2") else ".nc"
     outfile = outfile.with_suffix(extension)
 
     # Check if request was issued before
@@ -291,6 +320,13 @@ def glofas_request(
     # Update with request_kw
     if request_kw is not None:
         default_request.update(**request_kw)
+
+    # Default reference year of the GloFAS version
+    if product == "reforecast" and "year" not in (request_kw or {}):
+        version = default_request["system_version"]
+        version = version[0] if isinstance(version, list) else version
+        if version in REFORECAST_REFERENCE_YEARS:
+            default_request["year"] = [REFORECAST_REFERENCE_YEARS[version]]
 
     def sanitize_request_lists(request):
         """Turn each item into a list if the default request item is a list"""
