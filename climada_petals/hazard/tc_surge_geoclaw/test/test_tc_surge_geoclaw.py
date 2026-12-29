@@ -141,7 +141,10 @@ class TestStormRadius(unittest.TestCase):
             mock.patch(f"{module}.u_coord.read_raster_sample", return_value=np.zeros(1)),
         ):
             events.return_value.__len__.return_value = 0
+            track_orig = track.copy(deep=True)
             _geoclaw_surge_from_track(track, np.array([[-23.4, -149.4]]), "unused.tif")
+        # estimated values must not end up in the input, where they would look like observed ones
+        xr.testing.assert_identical(track, track_orig)
         return events.call_args.args[0]["radius_oci"].values
 
     def test_observed_radius_is_kept(self):

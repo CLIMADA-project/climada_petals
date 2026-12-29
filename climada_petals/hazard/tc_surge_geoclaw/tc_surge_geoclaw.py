@@ -488,6 +488,9 @@ def _geoclaw_surge_from_track(
     # initialize intensity
     intensity = np.zeros(centroids.shape[0])
 
+    # the track is modified below, but the input should stay unchanged
+    track = track.copy(deep=True)
+
     # normalize longitudes of centroids and track
     track_bounds = u_coord.latlon_bounds(track["lat"].values, track["lon"].values)
     mid_lon = 0.5 * (track_bounds[0] + track_bounds[2])
