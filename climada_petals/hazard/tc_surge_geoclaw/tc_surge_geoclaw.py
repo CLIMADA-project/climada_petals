@@ -522,7 +522,7 @@ def _geoclaw_surge_from_track(
         return intensity, gauge_data
 
     # make sure that radius information is available
-    if "radius_oci" not in track.coords:
+    if "radius_oci" not in track:
         track["radius_oci"] = xr.zeros_like(track["radius_max_wind"])
     track["radius_max_wind"][:] = estimate_rmw(
         track["radius_max_wind"].values,

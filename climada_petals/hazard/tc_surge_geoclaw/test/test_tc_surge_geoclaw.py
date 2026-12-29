@@ -21,6 +21,7 @@ Test tc_surge_geoclaw module
 
 import sys
 import unittest
+from unittest import mock
 
 import numpy as np
 import xarray as xr
@@ -28,6 +29,9 @@ import xarray as xr
 from climada.hazard import Centroids, TCTracks
 from climada.util.api_client import Client
 from climada_petals.hazard.tc_surge_geoclaw import TCSurgeGeoClaw
+from climada_petals.hazard.tc_surge_geoclaw.tc_surge_geoclaw import (
+    _geoclaw_surge_from_track,
+)
 
 
 def _test_bathymetry_tif():
@@ -109,7 +113,49 @@ class TestHazardInit(unittest.TestCase):
         np.testing.assert_array_equal(haz.intensity.toarray(), 0)
 
 
+class TestStormRadius(unittest.TestCase):
+    """Test the storm radius that is used for the surge simulation"""
+
+    def _radius_used(self, radius_oci):
+        """Return the `radius_oci` that is passed on, without running GeoClaw"""
+        track = xr.Dataset(
+            {
+                "radius_max_wind": ("time", np.full(3, 20.0)),
+                "central_pressure": ("time", np.full(3, 950.0)),
+            },
+            coords={
+                "time": np.arange("2010-02-05", "2010-02-08", dtype="datetime64[D]").astype(
+                    "datetime64[ns]"
+                ),
+                "lat": ("time", np.linspace(-24.0, -22.0, 3)),
+                "lon": ("time", np.linspace(-150.0, -149.0, 3)),
+            },
+            attrs={"sid": "dummy"},
+        )
+        if radius_oci is not None:
+            track["radius_oci"] = ("time", radius_oci)
+        module = "climada_petals.hazard.tc_surge_geoclaw.tc_surge_geoclaw"
+        with (
+            mock.patch(f"{module}.TCSurgeEvents") as events,
+            mock.patch(f"{module}._get_unused_work_dir"),
+            mock.patch(f"{module}.u_coord.read_raster_sample", return_value=np.zeros(1)),
+        ):
+            events.return_value.__len__.return_value = 0
+            _geoclaw_surge_from_track(track, np.array([[-23.4, -149.4]]), "unused.tif")
+        return events.call_args.args[0]["radius_oci"].values
+
+    def test_observed_radius_is_kept(self):
+        """Observed values are used, only missing ones (NaN or 0) are estimated"""
+        radius = self._radius_used(np.array([300.0, np.nan, 0.0]))
+        np.testing.assert_allclose(radius, [300.0, 215.897110, 215.897110])
+
+    def test_radius_is_estimated_if_not_available(self):
+        """All values are estimated for tracks without `radius_oci`"""
+        np.testing.assert_allclose(self._radius_used(None), 215.897110)
+
+
 # Execute Tests
 if __name__ == "__main__":
     TESTS = unittest.TestLoader().loadTestsFromTestCase(TestHazardInit)
+    TESTS.addTests(unittest.TestLoader().loadTestsFromTestCase(TestStormRadius))
     unittest.TextTestRunner(verbosity=2).run(TESTS)
