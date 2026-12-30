@@ -124,9 +124,9 @@ class TestStormRadius(unittest.TestCase):
                 "central_pressure": ("time", np.full(3, 950.0)),
             },
             coords={
-                "time": np.arange("2010-02-05", "2010-02-08", dtype="datetime64[D]").astype(
-                    "datetime64[ns]"
-                ),
+                "time": np.arange(
+                    "2010-02-05", "2010-02-08", dtype="datetime64[D]"
+                ).astype("datetime64[ns]"),
                 "lat": ("time", np.linspace(-24.0, -22.0, 3)),
                 "lon": ("time", np.linspace(-150.0, -149.0, 3)),
             },
@@ -138,7 +138,9 @@ class TestStormRadius(unittest.TestCase):
         with (
             mock.patch(f"{module}.TCSurgeEvents") as events,
             mock.patch(f"{module}._get_unused_work_dir"),
-            mock.patch(f"{module}.u_coord.read_raster_sample", return_value=np.zeros(1)),
+            mock.patch(
+                f"{module}.u_coord.read_raster_sample", return_value=np.zeros(1)
+            ),
         ):
             events.return_value.__len__.return_value = 0
             track_orig = track.copy(deep=True)
