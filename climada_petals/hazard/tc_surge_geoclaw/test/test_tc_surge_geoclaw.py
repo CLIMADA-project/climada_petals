@@ -33,6 +33,8 @@ from climada_petals.hazard.tc_surge_geoclaw.tc_surge_geoclaw import (
     _geoclaw_surge_from_track,
 )
 
+MODULE = "climada_petals.hazard.tc_surge_geoclaw.tc_surge_geoclaw"
+
 
 def _test_bathymetry_tif():
     """Topo-Bathymetry (combined land surface and ocean floor) raster data for testing
@@ -116,47 +118,33 @@ class TestHazardInit(unittest.TestCase):
 class TestStormRadius(unittest.TestCase):
     """Test the storm radius that is used for the surge simulation"""
 
-    def _radius_used(self, radius_oci):
-        """Return the `radius_oci` that is passed on, without running GeoClaw"""
+    @mock.patch(f"{MODULE}.u_coord.read_raster_sample", return_value=np.zeros(1))
+    @mock.patch(f"{MODULE}._get_unused_work_dir")
+    @mock.patch(f"{MODULE}.TCSurgeEvents")
+    def test_radius_oci(self, events, *_):
+        """Observed values are used, missing ones are estimated, the input is unchanged"""
         track = xr.Dataset(
             {
-                "radius_max_wind": ("time", np.full(3, 20.0)),
-                "central_pressure": ("time", np.full(3, 950.0)),
-            },
-            coords={
-                "time": np.arange(
-                    "2010-02-05", "2010-02-08", dtype="datetime64[D]"
-                ).astype("datetime64[ns]"),
-                "lat": ("time", np.linspace(-24.0, -22.0, 3)),
-                "lon": ("time", np.linspace(-150.0, -149.0, 3)),
+                "lat": ("time", [-24.0, -23.0, -22.0]),
+                "lon": ("time", [-150.0, -149.5, -149.0]),
+                "radius_max_wind": ("time", [20.0, 20.0, 20.0]),
+                "central_pressure": ("time", [950.0, 950.0, 950.0]),
             },
             attrs={"sid": "dummy"},
         )
-        if radius_oci is not None:
-            track["radius_oci"] = ("time", radius_oci)
-        module = "climada_petals.hazard.tc_surge_geoclaw.tc_surge_geoclaw"
-        with (
-            mock.patch(f"{module}.TCSurgeEvents") as events,
-            mock.patch(f"{module}._get_unused_work_dir"),
-            mock.patch(
-                f"{module}.u_coord.read_raster_sample", return_value=np.zeros(1)
-            ),
-        ):
-            events.return_value.__len__.return_value = 0
-            track_orig = track.copy(deep=True)
-            _geoclaw_surge_from_track(track, np.array([[-23.4, -149.4]]), "unused.tif")
-        # estimated values must not end up in the input, where they would look like observed ones
-        xr.testing.assert_identical(track, track_orig)
-        return events.call_args.args[0]["radius_oci"].values
+        observed = track.assign(radius_oci=("time", [300.0, np.nan, 0.0]))
+        estimate = 215.89711  # for a central pressure of 950 hPa
 
-    def test_observed_radius_is_kept(self):
-        """Observed values are used, only missing ones (NaN or 0) are estimated"""
-        radius = self._radius_used(np.array([300.0, np.nan, 0.0]))
-        np.testing.assert_allclose(radius, [300.0, 215.897110, 215.897110])
-
-    def test_radius_is_estimated_if_not_available(self):
-        """All values are estimated for tracks without `radius_oci`"""
-        np.testing.assert_allclose(self._radius_used(None), 215.897110)
+        for track_in, expected in [
+            (observed, [300.0, estimate, estimate]),
+            (track, [estimate, estimate, estimate]),
+        ]:
+            track_orig = track_in.copy(deep=True)
+            # the mocked events are empty, so GeoClaw is not run
+            _geoclaw_surge_from_track(track_in, np.array([[-23.4, -149.4]]), "")
+            track_used = events.call_args.args[0]
+            np.testing.assert_allclose(track_used["radius_oci"], expected)
+            xr.testing.assert_identical(track_in, track_orig)
 
 
 # Execute Tests
