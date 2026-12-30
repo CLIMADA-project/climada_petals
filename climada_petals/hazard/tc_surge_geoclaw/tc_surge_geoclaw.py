@@ -488,6 +488,9 @@ def _geoclaw_surge_from_track(
     # initialize intensity
     intensity = np.zeros(centroids.shape[0])
 
+    # the track is modified below, but the input should stay unchanged
+    track = track.copy(deep=True)
+
     # normalize longitudes of centroids and track
     track_bounds = u_coord.latlon_bounds(track["lat"].values, track["lon"].values)
     mid_lon = 0.5 * (track_bounds[0] + track_bounds[2])
@@ -522,7 +525,7 @@ def _geoclaw_surge_from_track(
         return intensity, gauge_data
 
     # make sure that radius information is available
-    if "radius_oci" not in track.coords:
+    if "radius_oci" not in track:
         track["radius_oci"] = xr.zeros_like(track["radius_max_wind"])
     track["radius_max_wind"][:] = estimate_rmw(
         track["radius_max_wind"].values,

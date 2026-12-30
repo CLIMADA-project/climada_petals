@@ -21,6 +21,7 @@ Test tc_surge_geoclaw module
 
 import sys
 import unittest
+from unittest import mock
 
 import numpy as np
 import xarray as xr
@@ -28,6 +29,11 @@ import xarray as xr
 from climada.hazard import Centroids, TCTracks
 from climada.util.api_client import Client
 from climada_petals.hazard.tc_surge_geoclaw import TCSurgeGeoClaw
+from climada_petals.hazard.tc_surge_geoclaw.tc_surge_geoclaw import (
+    _geoclaw_surge_from_track,
+)
+
+MODULE = "climada_petals.hazard.tc_surge_geoclaw.tc_surge_geoclaw"
 
 
 def _test_bathymetry_tif():
@@ -109,7 +115,40 @@ class TestHazardInit(unittest.TestCase):
         np.testing.assert_array_equal(haz.intensity.toarray(), 0)
 
 
+class TestStormRadius(unittest.TestCase):
+    """Test the storm radius that is used for the surge simulation"""
+
+    @mock.patch(f"{MODULE}.u_coord.read_raster_sample", return_value=np.zeros(1))
+    @mock.patch(f"{MODULE}._get_unused_work_dir")
+    @mock.patch(f"{MODULE}.TCSurgeEvents")
+    def test_radius_oci(self, events, *_):
+        """Observed values are used, missing ones are estimated, the input is unchanged"""
+        track = xr.Dataset(
+            {
+                "lat": ("time", [-24.0, -23.0, -22.0]),
+                "lon": ("time", [-150.0, -149.5, -149.0]),
+                "radius_max_wind": ("time", [20.0, 20.0, 20.0]),
+                "central_pressure": ("time", [950.0, 950.0, 950.0]),
+            },
+            attrs={"sid": "dummy"},
+        )
+        observed = track.assign(radius_oci=("time", [300.0, np.nan, 0.0]))
+        estimate = 215.89711  # for a central pressure of 950 hPa
+
+        for track_in, expected in [
+            (observed, [300.0, estimate, estimate]),
+            (track, [estimate, estimate, estimate]),
+        ]:
+            track_orig = track_in.copy(deep=True)
+            # the mocked events are empty, so GeoClaw is not run
+            _geoclaw_surge_from_track(track_in, np.array([[-23.4, -149.4]]), "")
+            track_used = events.call_args.args[0]
+            np.testing.assert_allclose(track_used["radius_oci"], expected)
+            xr.testing.assert_identical(track_in, track_orig)
+
+
 # Execute Tests
 if __name__ == "__main__":
     TESTS = unittest.TestLoader().loadTestsFromTestCase(TestHazardInit)
+    TESTS.addTests(unittest.TestLoader().loadTestsFromTestCase(TestStormRadius))
     unittest.TextTestRunner(verbosity=2).run(TESTS)
